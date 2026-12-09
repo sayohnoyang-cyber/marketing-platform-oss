@@ -43,12 +43,13 @@ h1 { font-size: 34px; line-height: 1.2; letter-spacing: -0.01em; font-weight: 50
 }
 .brand strong { font-size: 19px; font-weight: 600; letter-spacing: -0.02em; }
 .nav-label { font-size: 12px; color: var(--muted); padding: 18px 12px 6px; font-weight: 500; }
-.sidebar nav a, .menu-pop a {
+.sidebar nav a, .menu-pop a, .menu-pop button {
   display: flex; align-items: center; gap: 12px; padding: 9px 12px; margin: 2px 0;
-  border-radius: 10px; color: var(--ink2); font-size: 14px;
+  border-radius: 10px; color: var(--ink2); font-size: 14px; width: 100%; text-align: left;
 }
 .sidebar nav a svg { width: 17px; height: 17px; flex-shrink: 0; }
-.sidebar nav a:hover, .menu-pop a:hover { background: #e7e4d8; }
+.sidebar nav a:hover, .menu-pop a:hover, .menu-pop button:hover { background: #e7e4d8; }
+.menu-pop .menu-logout { color: #b43b2a; }
 .sidebar nav a.active { background: #e7e4d8; color: var(--ink); font-weight: 600; }
 .sidebar nav a.active svg { color: var(--clay); }
 .sidecard {
@@ -88,6 +89,8 @@ h1 { font-size: 34px; line-height: 1.2; letter-spacing: -0.01em; font-weight: 50
 .btn:hover { background: #f5f4ee; }
 .btn.primary { background: var(--clay); border-color: var(--clay); color: #fff; }
 .btn.primary:hover { background: var(--clayd); }
+.btn.danger { background: #b43b2a; border-color: #b43b2a; color: #fff; }
+.btn.danger:hover { background: #962f21; border-color: #962f21; }
 .btn.ghost { background: transparent; border-color: #ffffff40; color: #faf9f5; }
 .btn.ghost:hover { background: #ffffff14; }
 .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 1px 2px #1414130a; }

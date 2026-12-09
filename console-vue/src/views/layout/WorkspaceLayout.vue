@@ -27,8 +27,8 @@
         <p v-else class="muted">还没有活动</p>
         <router-link class="btn primary" to="/activities/new" style="margin-top: 14px" @click="open = false">创建活动</router-link>
       </div>
-      <div class="profile" @keydown.esc="menu = false">
-        <button class="profile-trigger" :aria-expanded="menu" aria-label="我的工作空间" @click="menu = !menu">
+      <div ref="profileMenu" class="profile" @keydown.esc="menu = false">
+        <button class="profile-trigger" :aria-expanded="menu" aria-label="我的工作空间" @click.stop="menu = !menu">
         <div class="avatar">{{ initials }}</div>
         <div>我的工作空间<small>{{ profile?.username || '我的账号' }}</small></div>
         <span style="margin-left: auto; color: #a4ada1">⌄</span>
@@ -36,6 +36,7 @@
         <div v-if="menu" class="menu-pop" @click.stop>
           <router-link to="/my-coupons" @click="close">我的券</router-link>
           <router-link to="/account" @click="close">账号</router-link>
+          <button type="button" class="menu-logout" @click="signOut">退出登录</button>
         </div>
       </div>
     </aside>
@@ -53,6 +54,7 @@
 
 <script>
 import { getActivity } from '@/api/campaign'
+import { logout } from '@/api/identity'
 import IcpFooter from '@/components/IcpFooter.vue'
 import { activitySpotlight } from '@/api/link'
 import { leftOf, phaseText, activityPath, displayPhase } from '@/views/activity/format'
@@ -84,6 +86,12 @@ export default {
   created() {
     this.loadSide()
   },
+  mounted() {
+    document.addEventListener('click', this.onDocumentClick)
+  },
+  beforeUnmount() {
+    document.removeEventListener('click', this.onDocumentClick)
+  },
   watch: {
     '$route.fullPath'() { this.close(); this.loadSide() }
   },
@@ -92,6 +100,24 @@ export default {
     shortName(name) { return String(name || '').split(' · ')[0] },
     left(item) { return leftOf(item) == null ? '—' : leftOf(item) },
     close() { this.menu = false; this.open = false },
+    onDocumentClick(event) {
+      // 点击左下角账号菜单外部空白区域时自动收起
+      if (!this.menu) return
+      const container = this.$refs.profileMenu
+      if (container && !container.contains(event.target)) {
+        this.menu = false
+      }
+    },
+    async signOut() {
+      this.close()
+      try {
+        await logout()
+      } catch {
+        // 即使服务端退出接口异常，仍清理本地会话避免卡在失效状态
+      }
+      this.$store.commit('clearSession')
+      this.$router.push('/login')
+    },
     async loadSide() {
       const requestToken = ++this.sideToken
       try {
