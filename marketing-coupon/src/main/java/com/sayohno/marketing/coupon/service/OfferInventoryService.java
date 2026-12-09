@@ -13,6 +13,8 @@ import com.sayohno.marketing.coupon.dao.mapper.IssuedVoucherMapper;
 import com.sayohno.marketing.coupon.dao.entity.IssuedVoucher;
 import com.sayohno.marketing.coupon.enums.InventoryStatus;
 import com.sayohno.marketing.coupon.stock.OfferStockGateway;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,6 +23,7 @@ import java.time.LocalDateTime;
 
 @Service
 public class OfferInventoryService {
+    private static final Logger log = LoggerFactory.getLogger(OfferInventoryService.class);
     private final OfferInventoryMapper allocationMapper;
     private final OfferInventoryCommandMapper commandMapper;
     private final OfferPlanMapper templateMapper;
@@ -49,7 +52,7 @@ public class OfferInventoryService {
         var allocation = requireOwned(inventoryId);
         var cache = redis.getIfAvailable();
         if (cache == null) return java.util.Map.of("status", "UNVERIFIED", "detail", "Redis未启用，无法核对库存缓存");
-        String raw = cache.opsForValue().get(com.sayohno.marketing.coupon.redis.OfferInventoryKeys.inventory(inventoryId));
+        String raw = cache.opsForValue().get(com.sayohno.marketing.coupon.redis.OfferInventoryKeys.inventory(allocation.getPlanId(), inventoryId));
         if (raw == null) return java.util.Map.of("status", "SKIPPED", "detail", "库存缓存尚未初始化，将由真实领取路径初始化；本次未写库存");
         int remaining = allocation.getQuantity() - allocation.getClaimedCount();
         int cached = Integer.parseInt(raw);
@@ -86,6 +89,8 @@ public class OfferInventoryService {
         } catch (DataIntegrityViolationException exception) {
             throw new BizException(ErrorCode.CONFLICT, "投放请求冲突，请用原幂等键重试");
         }
+        // 事务提交后同步扣减模板直领 Redis 库存缓存，避免模板直领与活动投放双重超卖及回滚漂移。
+        TransactionAfterCommit.run(() -> stockGateway.decreaseIfPresent(templateId, quantity));
         return created;
     }
 
@@ -130,14 +135,19 @@ public class OfferInventoryService {
             allocationMapper.updateById(allocation);
         }
         int delta = targetQuantity - allocation.getQuantity();
+        long planId = allocation.getPlanId();
         if (delta > 0) {
-            if (templateMapper.decrementStock(allocation.getPlanId(), delta, LocalDateTime.now()) != 1) {
+            if (templateMapper.decrementStock(planId, delta, LocalDateTime.now()) != 1) {
                 throw new BizException(ErrorCode.VALIDATION, "可投放数量不足");
             }
             if (allocationMapper.addQuantity(inventoryId, delta, allocation.getQuantity(), LocalDateTime.now()) != 1) {
                 throw new BizException(ErrorCode.CONFLICT, "投放数量已变化，请重试");
             }
-            stockGateway.increaseAllocationIfPresent(inventoryId, delta);
+            // 在数据库事务提交后再同步更新模板与投放缓存，避免事务回滚导致 Redis 状态漂移。
+            TransactionAfterCommit.run(() -> {
+                stockGateway.decreaseIfPresent(planId, delta);
+                stockGateway.increaseAllocationIfPresent(planId, inventoryId, delta);
+            });
         } else if (delta < 0) {
             if (!allowReduce) {
                 throw new BizException(ErrorCode.CONFLICT, "开场后不能减少投放");
@@ -146,29 +156,49 @@ public class OfferInventoryService {
             if (allocationMapper.reduceQuantity(inventoryId, reduce, allocation.getQuantity(), LocalDateTime.now()) != 1) {
                 throw new BizException(ErrorCode.VALIDATION, "减少后的投放不能少于已领取数量");
             }
-            templateMapper.returnUnallocated(allocation.getPlanId(), reduce, LocalDateTime.now());
-            stockGateway.decreaseAllocationIfPresent(inventoryId, reduce);
+            templateMapper.returnUnallocated(planId, reduce, LocalDateTime.now());
+            // 在数据库事务提交后再同步调减投放缓存并回补模板直领缓存。
+            TransactionAfterCommit.run(() -> {
+                try {
+                    stockGateway.decreaseAllocationIfPresent(planId, inventoryId, reduce);
+                } catch (BizException exception) {
+                    // 事务已提交，若并发在途预扣导致缓存余额不足，删除投放缓存以便下次按库精准重建。
+                    log.warn("投放库存调减后同步扣减缓存冲突，降级清理投放缓存: planId={}, inventoryId={}, reduce={}",
+                            planId, inventoryId, reduce, exception);
+                    stockGateway.deleteAllocation(planId, inventoryId);
+                }
+                stockGateway.increaseIfPresent(planId, reduce);
+            });
         }
         return allocationMapper.selectById(inventoryId);
     }
 
     @Transactional
     public OfferInventory freeze(long inventoryId) {
-        OfferInventory allocation = allocationMapper.selectById(inventoryId);
+        // 先用行级排他锁锁定 offer_inventory 行，再计算未领数量并归还模板，
+        // 防止冻结瞬间并发领券成功导致已领库存被重复归还、凭空增发库存。
+        OfferInventory allocation = allocationMapper.selectByIdForUpdate(inventoryId);
         if (allocation == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "投放不存在");
         }
         if (allocation.getStatus() == InventoryStatus.FROZEN) {
             return allocation;
         }
-        int unclaimed = allocation.getQuantity() - allocation.getClaimedCount();
+        int unclaimed = Math.max(0, allocation.getQuantity() - allocation.getClaimedCount());
         if (allocationMapper.freeze(inventoryId, LocalDateTime.now()) != 1) {
             return allocationMapper.selectById(inventoryId);
         }
+        long planId = allocation.getPlanId();
         if (unclaimed > 0) {
-            templateMapper.returnUnallocated(allocation.getPlanId(), unclaimed, LocalDateTime.now());
+            templateMapper.returnUnallocated(planId, unclaimed, LocalDateTime.now());
         }
-        stockGateway.deleteAllocation(inventoryId);
+        // 事务提交后再清理投放缓存并回补模板直领缓存，避免回滚漂移。
+        TransactionAfterCommit.run(() -> {
+            stockGateway.deleteAllocation(planId, inventoryId);
+            if (unclaimed > 0) {
+                stockGateway.increaseIfPresent(planId, unclaimed);
+            }
+        });
         return allocationMapper.selectById(inventoryId);
     }
 

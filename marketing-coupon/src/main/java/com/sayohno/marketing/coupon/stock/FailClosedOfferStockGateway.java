@@ -33,6 +33,11 @@ public class FailClosedOfferStockGateway implements OfferStockGateway {
     }
 
     @Override
+    public void decreaseIfPresent(long templateId, int delta) {
+        throw new BizException(ErrorCode.SYSTEM, "Redis 未启用，不能调整库存缓存");
+    }
+
+    @Override
     public StockDecision tryAcquireAllocation(long inventoryId, long templateId, long userId, int allocationLimit,
                                               int templateLimit, int dbRemaining, long ttlSeconds, long claimRequestId) {
         throw new BizException(ErrorCode.SYSTEM, "Redis 未启用，不能扣减投放库存");

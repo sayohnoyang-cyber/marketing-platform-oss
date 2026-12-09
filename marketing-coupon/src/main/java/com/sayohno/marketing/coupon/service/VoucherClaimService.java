@@ -164,7 +164,7 @@ public class VoucherClaimService {
         Integer templateCount = current.getClaimSeq();
         Integer allocCount = current.getAllocReceiveCount();
         if (templateCount == null || allocCount == null) {
-            HoldMark hold = stockGateway.readAllocationHold(current.getInventoryId(), requestRowId);
+            HoldMark hold = stockGateway.readAllocationHold(current.getPlanId(), current.getInventoryId(), requestRowId);
             if (hold == null) {
                 requestMapper.markFailed(requestRowId, activeToken, LocalDateTime.now());
                 return;
@@ -175,7 +175,7 @@ public class VoucherClaimService {
         try {
             IssuerScope source = current.getIssuerScope() == null ? IssuerScope.MERCHANT : current.getIssuerScope();
             commit(requestRowId, current.getUserId(), template, source, templateCount);
-            stockGateway.releaseAllocationHold(current.getInventoryId(), requestRowId);
+            stockGateway.releaseAllocationHold(template.getId(), current.getInventoryId(), requestRowId);
         } catch (RuntimeException exception) {
             compensateAllocationAndFail(requestRowId, current.getInventoryId(), template.getId(),
                     current.getUserId(), templateCount, allocCount, activeToken);
@@ -229,27 +229,27 @@ public class VoucherClaimService {
         String hash = requestHash(userId, templateId, inventoryId, source);
         ClaimTicket existing = find(userId, templateId, inventoryId, trimmedRequestId);
         if (existing != null && existing.getStatus() == ClaimTicketStatus.SUCCEEDED && existing.getVoucherId() != null) {
-            stockGateway.releaseAllocationHoldByKey(inventoryId, claimKey);
+            stockGateway.releaseAllocationHoldByKey(templateId, inventoryId, claimKey);
             return userMapper.selectById(existing.getVoucherId());
         }
         OfferPlan template = loadOpenTemplate(templateId);
         ClaimTicket request = begin(userId, templateId, inventoryId, trimmedRequestId, hash, source);
         if (request.getStatus() == ClaimTicketStatus.SUCCEEDED && request.getVoucherId() != null) {
-            stockGateway.releaseAllocationHoldByKey(inventoryId, claimKey);
+            stockGateway.releaseAllocationHoldByKey(templateId, inventoryId, claimKey);
             return userMapper.selectById(request.getVoucherId());
         }
         String token = UUID.randomUUID().toString().replace("-", "");
         if (!lease(request.getId(), token)) {
             ClaimTicket latest = requestMapper.selectById(request.getId());
             if (latest != null && latest.getStatus() == ClaimTicketStatus.SUCCEEDED && latest.getVoucherId() != null) {
-                stockGateway.releaseAllocationHoldByKey(inventoryId, claimKey);
+                stockGateway.releaseAllocationHoldByKey(templateId, inventoryId, claimKey);
                 return userMapper.selectById(latest.getVoucherId());
             }
             throw new BizException(ErrorCode.CONFLICT, "同一异步请求正在落库");
         }
         try {
             IssuedVoucher coupon = commit(request.getId(), userId, template, source, templateCount);
-            stockGateway.releaseAllocationHoldByKey(inventoryId, claimKey);
+            stockGateway.releaseAllocationHoldByKey(templateId, inventoryId, claimKey);
             return coupon;
         } catch (RuntimeException exception) {
             stockGateway.compensateAllocationByKey(inventoryId, templateId, userId, templateCount, allocCount, claimKey);
@@ -352,7 +352,7 @@ public class VoucherClaimService {
         if (current.getInventoryId() != null && current.getInventoryId() > 0) {
             return finishAllocation(template, current, userId, source, token);
         }
-        Integer hold = stockGateway.readHold(requestRowId);
+        Integer hold = stockGateway.readHold(template.getId(), requestRowId);
         int claimSeq;
         if (current.getStatus() == ClaimTicketStatus.RESERVED && current.getClaimSeq() != null) {
             claimSeq = current.getClaimSeq();
@@ -377,7 +377,7 @@ public class VoucherClaimService {
         }
         try {
             IssuedVoucher coupon = commit(requestRowId, userId, template, source, claimSeq);
-            stockGateway.releaseHold(requestRowId);
+            stockGateway.releaseHold(template.getId(), requestRowId);
             return coupon;
         } catch (RuntimeException exception) {
             compensateAndFail(requestRowId, template.getId(), userId, claimSeq, token);
@@ -397,7 +397,7 @@ public class VoucherClaimService {
         int allocCount = counts[1];
         try {
             IssuedVoucher coupon = commit(requestRowId, userId, template, source, templateCount);
-            stockGateway.releaseAllocationHold(inventoryId, requestRowId);
+            stockGateway.releaseAllocationHold(template.getId(), inventoryId, requestRowId);
             return coupon;
         } catch (RuntimeException exception) {
             compensateAllocationAndFail(requestRowId, inventoryId, template.getId(), userId, templateCount, allocCount, token);
@@ -421,7 +421,7 @@ public class VoucherClaimService {
                                          long userId, String token, boolean markImmediately) {
         long inventoryId = allocation.getId();
         long requestRowId = current.getId();
-        HoldMark hold = stockGateway.readAllocationHold(inventoryId, requestRowId);
+        HoldMark hold = stockGateway.readAllocationHold(template.getId(), inventoryId, requestRowId);
         if (current.getStatus() == ClaimTicketStatus.RESERVED && current.getClaimSeq() != null && current.getAllocReceiveCount() != null) {
             return new int[]{current.getClaimSeq(), current.getAllocReceiveCount()};
         }
@@ -470,7 +470,7 @@ public class VoucherClaimService {
         }
         if (claimSeq != null) {
             int compensated = stockGateway.compensate(templateId, userId, claimSeq, requestRowId);
-            if (compensated == 0 && stockGateway.readHold(requestRowId) != null) {
+            if (compensated == 0 && stockGateway.readHold(templateId, requestRowId) != null) {
                 return;
             }
         }
@@ -481,7 +481,7 @@ public class VoucherClaimService {
                                              Integer templateCount, Integer allocCount, String token) {
         if (templateCount != null && allocCount != null) {
             int compensated = stockGateway.compensateAllocation(inventoryId, templateId, userId, templateCount, allocCount, requestRowId);
-            if (compensated == 0 && stockGateway.readAllocationHold(inventoryId, requestRowId) != null) {
+            if (compensated == 0 && stockGateway.readAllocationHold(templateId, inventoryId, requestRowId) != null) {
                 return;
             }
         }
@@ -579,8 +579,8 @@ public class VoucherClaimService {
         }
         if (existing.getStatus() == ClaimTicketStatus.FAILED) {
             boolean held = inventoryId == 0
-                    ? stockGateway.readHold(existing.getId()) != null
-                    : stockGateway.readAllocationHold(inventoryId, existing.getId()) != null;
+                    ? stockGateway.readHold(templateId, existing.getId()) != null
+                    : stockGateway.readAllocationHold(templateId, inventoryId, existing.getId()) != null;
             if (!held) {
                 existing.setStatus(ClaimTicketStatus.PENDING);
                 existing.setRedisApplied(0);

@@ -161,7 +161,8 @@ public class OfferPlanService {
         if (templateMapper.increaseStock(templateId, merchant.getMerchantId(), count, LocalDateTime.now()) != 1) {
             throw new BizException(ErrorCode.NOT_FOUND, "优惠券模板不存在");
         }
-        stockGateway.increaseIfPresent(templateId, count);
+        // 在数据库事务提交后再同步增加 Redis 模板库存，避免回滚导致缓存漂移。
+        TransactionAfterCommit.run(() -> stockGateway.increaseIfPresent(templateId, count));
         log(templateId, merchant.getUserId(), "INCREASE_STOCK", "count=" + count);
         return templateMapper.selectById(templateId);
     }
