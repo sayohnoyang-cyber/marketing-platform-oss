@@ -27,6 +27,7 @@ import com.sayohno.marketing.coupon.stock.StockDecision;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -47,6 +48,7 @@ public class VoucherClaimService {
     private final OutboxStore outboxStore;
     private final MarketingProperties properties;
     private final TransactionTemplate transactionTemplate;
+    private final TransactionTemplate requiresNewTransactionTemplate;
 
     public VoucherClaimService(OfferPlanMapper templateMapper,
                               IssuedVoucherMapper userMapper,
@@ -64,6 +66,8 @@ public class VoucherClaimService {
         this.outboxStore = outboxStore;
         this.properties = properties;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.requiresNewTransactionTemplate = new TransactionTemplate(transactionManager);
+        this.requiresNewTransactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     public IssuedVoucher claim(long userId, long templateId, IssuerScope source, String requestId) {
@@ -133,7 +137,10 @@ public class VoucherClaimService {
     }
 
     /**
-     * 消费异步领券事件，完成数据库落库与释放 Redis hold；失败时补偿 Redis 库存并标记 FAILED。
+     * 消费异步领券事件，完成数据库落库与释放 Redis hold；失败时补偿 Redis 库存并独立持久化 FAILED。
+     * 所有写库步骤均通过 PROPAGATION_REQUIRES_NEW 独立事务提交，保证：
+     * 1) 发券数据库事务真实 COMMIT 后才删除 Redis Hold；
+     * 2) 发券异常仅回滚本次独立事务，绝不将外层事务标为 rollbackOnly，且补偿后的 FAILED 状态独立落盘。
      */
     public void completeAsyncClaim(long requestRowId, String token) {
         ClaimTicket current = requestMapper.selectById(requestRowId);
@@ -143,11 +150,11 @@ public class VoucherClaimService {
         if (current.getInventoryId() == null || current.getInventoryId() <= 0) {
             return;
         }
-        // 若消息延迟超过租约期，尝试重新获取租约以免与 recoverStuck 并发竞争。
+        // 若消息延迟超过租约期，在独立事务中重新获取租约以免与 recoverStuck 并发竞争。
         String activeToken = token;
         if (activeToken == null || !activeToken.equals(current.getReservationToken())) {
             activeToken = UUID.randomUUID().toString().replace("-", "");
-            if (!lease(requestRowId, activeToken)) {
+            if (!leaseInNewTx(requestRowId, activeToken)) {
                 return;
             }
             current = requestMapper.selectById(requestRowId);
@@ -157,7 +164,7 @@ public class VoucherClaimService {
         }
         OfferPlan template = templateMapper.selectById(current.getPlanId());
         if (template == null) {
-            compensateAllocationAndFail(requestRowId, current.getInventoryId(), current.getPlanId(),
+            compensateAllocationAndFailInNewTx(requestRowId, current.getInventoryId(), current.getPlanId(),
                     current.getUserId(), current.getClaimSeq(), current.getAllocReceiveCount(), activeToken);
             return;
         }
@@ -166,7 +173,7 @@ public class VoucherClaimService {
         if (templateCount == null || allocCount == null) {
             HoldMark hold = stockGateway.readAllocationHold(current.getPlanId(), current.getInventoryId(), requestRowId);
             if (hold == null) {
-                requestMapper.markFailed(requestRowId, activeToken, LocalDateTime.now());
+                markFailedInNewTx(requestRowId, activeToken);
                 return;
             }
             templateCount = hold.templateCount();
@@ -174,10 +181,12 @@ public class VoucherClaimService {
         }
         try {
             IssuerScope source = current.getIssuerScope() == null ? IssuerScope.MERCHANT : current.getIssuerScope();
-            commit(requestRowId, current.getUserId(), template, source, templateCount);
+            // 使用 REQUIRES_NEW 独立事务提交发券落库，确保此处返回时数据库事务已真正 COMMIT。
+            commit(requiresNewTransactionTemplate, requestRowId, current.getUserId(), template, source, templateCount);
             stockGateway.releaseAllocationHold(template.getId(), current.getInventoryId(), requestRowId);
         } catch (RuntimeException exception) {
-            compensateAllocationAndFail(requestRowId, current.getInventoryId(), template.getId(),
+            // 补偿 Redis 后在全新独立事务中落库 FAILED，避免受外层事务 rollbackOnly 影响被回滚。
+            compensateAllocationAndFailInNewTx(requestRowId, current.getInventoryId(), template.getId(),
                     current.getUserId(), templateCount, allocCount, activeToken);
         }
     }
@@ -488,13 +497,38 @@ public class VoucherClaimService {
         requestMapper.markFailed(requestRowId, token, LocalDateTime.now());
     }
 
+    private void compensateAllocationAndFailInNewTx(long requestRowId, long inventoryId, long templateId, long userId,
+                                                    Integer templateCount, Integer allocCount, String token) {
+        if (templateCount != null && allocCount != null) {
+            int compensated = stockGateway.compensateAllocation(inventoryId, templateId, userId, templateCount, allocCount, requestRowId);
+            if (compensated == 0 && stockGateway.readAllocationHold(templateId, inventoryId, requestRowId) != null) {
+                return;
+            }
+        }
+        markFailedInNewTx(requestRowId, token);
+    }
+
+    private void markFailedInNewTx(long requestRowId, String token) {
+        requiresNewTransactionTemplate.executeWithoutResult(status ->
+                requestMapper.markFailed(requestRowId, token, LocalDateTime.now()));
+    }
+
     private boolean lease(long id, String token) {
         LocalDateTime now = LocalDateTime.now();
         return requestMapper.acquireLease(id, token, now.plus(properties.getOffer().getClaimRecoverAfter()), now) == 1;
     }
 
+    private boolean leaseInNewTx(long id, String token) {
+        Boolean acquired = requiresNewTransactionTemplate.execute(status -> lease(id, token));
+        return Boolean.TRUE.equals(acquired);
+    }
+
     private IssuedVoucher commit(long requestId, long userId, OfferPlan template, IssuerScope source, int claimSeq) {
-        return transactionTemplate.execute(status -> {
+        return commit(transactionTemplate, requestId, userId, template, source, claimSeq);
+    }
+
+    private IssuedVoucher commit(TransactionTemplate txTemplate, long requestId, long userId, OfferPlan template, IssuerScope source, int claimSeq) {
+        return txTemplate.execute(status -> {
             ClaimTicket current = requestMapper.selectById(requestId);
             if (current != null && current.getStatus() == ClaimTicketStatus.SUCCEEDED) {
                 return userMapper.selectById(current.getVoucherId());

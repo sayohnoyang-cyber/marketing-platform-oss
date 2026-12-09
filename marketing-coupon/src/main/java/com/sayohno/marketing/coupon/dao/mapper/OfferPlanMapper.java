@@ -20,7 +20,7 @@ public interface OfferPlanMapper extends BaseMapper<OfferPlan> {
     @Update("""
             UPDATE offer_plan
             SET inventory_qty = inventory_qty + #{count}, issued_total = issued_total + #{count}, update_time = #{now}
-            WHERE id = #{id} AND merchant_id = #{merchantId} AND del_flag = 0
+            WHERE id = #{id} AND merchant_id = #{merchantId} AND status = 'open' AND del_flag = 0
             """)
     int increaseStock(@Param("id") long id,
                       @Param("merchantId") long merchantId,

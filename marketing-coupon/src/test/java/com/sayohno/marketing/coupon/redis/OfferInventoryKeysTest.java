@@ -14,6 +14,7 @@ class OfferInventoryKeysTest {
     @Test
     void javaKeysMatchLuaContractWithoutExtraPrefix() throws Exception {
         assertEquals("offer:plan:{18}:inventory", OfferInventoryKeys.planInventory(18));
+        assertEquals("offer:plan:{18}:public", OfferInventoryKeys.publicOffer(18));
         assertEquals("offer:plan:{18}:quota:7", OfferInventoryKeys.planQuota(7, 18));
         assertEquals("offer:plan:{18}:ticket:99", OfferInventoryKeys.ticket(18, 99));
         assertEquals("offer:plan:{18}:inventory:301", OfferInventoryKeys.inventory(18, 301));

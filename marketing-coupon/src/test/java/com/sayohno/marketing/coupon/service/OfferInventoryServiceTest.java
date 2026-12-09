@@ -119,4 +119,48 @@ class OfferInventoryServiceTest {
         }
         verify(stockGateway).decreaseIfPresent(88L, 6);
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void fillUsageBatchAggregatesInTwoBatchQueriesWithoutNPlusOne() {
+        OfferInventoryMapper allocationMapper = mock(OfferInventoryMapper.class);
+        OfferInventoryCommandMapper commandMapper = mock(OfferInventoryCommandMapper.class);
+        OfferPlanMapper templateMapper = mock(OfferPlanMapper.class);
+        IssuedVoucherMapper userMapper = mock(IssuedVoucherMapper.class);
+        OfferPlanService templateService = mock(OfferPlanService.class);
+        OfferStockGateway stockGateway = mock(OfferStockGateway.class);
+        ObjectProvider<StringRedisTemplate> redis = mock(ObjectProvider.class);
+
+        OfferInventoryService service = new OfferInventoryService(
+                allocationMapper, commandMapper, templateMapper, userMapper, templateService, stockGateway, redis);
+
+        OfferPlan p1 = new OfferPlan();
+        p1.setId(101L);
+        OfferPlan p2 = new OfferPlan();
+        p2.setId(102L);
+
+        OfferInventoryMapper.PlanInventorySummary s1 = new OfferInventoryMapper.PlanInventorySummary();
+        s1.setPlanId(101L);
+        s1.setOpenRemaining(15);
+        s1.setClaimedTotal(5);
+        IssuedVoucherMapper.PlanDirectClaimSummary d1 = new IssuedVoucherMapper.PlanDirectClaimSummary();
+        d1.setPlanId(101L);
+        d1.setDirectCount(3);
+        IssuedVoucherMapper.PlanDirectClaimSummary d2 = new IssuedVoucherMapper.PlanDirectClaimSummary();
+        d2.setPlanId(102L);
+        d2.setDirectCount(4);
+
+        when(allocationMapper.summarizeByPlanIds(java.util.List.of(101L, 102L))).thenReturn(java.util.List.of(s1));
+        when(userMapper.countDirectClaimedByPlanIds(java.util.List.of(101L, 102L))).thenReturn(java.util.List.of(d1, d2));
+
+        service.fillUsageBatch(java.util.List.of(p1, p2));
+
+        org.junit.jupiter.api.Assertions.assertEquals(15, p1.getOpenRemaining());
+        org.junit.jupiter.api.Assertions.assertEquals(8, p1.getIssuedCount());
+        org.junit.jupiter.api.Assertions.assertEquals(0, p2.getOpenRemaining());
+        org.junit.jupiter.api.Assertions.assertEquals(4, p2.getIssuedCount());
+        // 严禁退回循环单查
+        verify(allocationMapper, never()).selectList(any());
+        verify(userMapper, never()).selectCount(any());
+    }
 }

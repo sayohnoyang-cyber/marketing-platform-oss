@@ -12,14 +12,17 @@ import com.sayohno.marketing.coupon.dao.entity.OfferPlan;
 import com.sayohno.marketing.coupon.dao.mapper.ClaimTicketMapper;
 import com.sayohno.marketing.coupon.dao.mapper.GrantBatchErrorMapper;
 import com.sayohno.marketing.coupon.dao.mapper.GrantBatchMapper;
+import com.sayohno.marketing.coupon.dao.mapper.OfferPlanMapper;
 import com.sayohno.marketing.coupon.enums.ClaimTicketStatus;
 import com.sayohno.marketing.coupon.enums.GrantBatchStatus;
 import com.sayohno.marketing.coupon.enums.IssuerScope;
+import com.sayohno.marketing.coupon.enums.OfferPlanStatus;
 import com.sayohno.marketing.identity.IamStatus;
 import com.sayohno.marketing.identity.dao.entity.IamUser;
 import com.sayohno.marketing.identity.dao.mapper.IamUserMapper;
 import com.sayohno.marketing.identity.service.MerchantAccessService;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayInputStream;
@@ -40,6 +43,7 @@ public class GrantBatchService {
     private final MerchantAccessService merchantAccessService;
     private final IamUserMapper iamUserMapper;
     private final MarketingProperties properties;
+    private final OfferPlanMapper templateMapper;
 
     public GrantBatchService(GrantBatchMapper taskMapper,
                              GrantBatchErrorMapper failMapper,
@@ -49,6 +53,20 @@ public class GrantBatchService {
                              MerchantAccessService merchantAccessService,
                              IamUserMapper iamUserMapper,
                              MarketingProperties properties) {
+        this(taskMapper, failMapper, claimRequestMapper, templateService, claimService,
+                merchantAccessService, iamUserMapper, properties, null);
+    }
+
+    @Autowired
+    public GrantBatchService(GrantBatchMapper taskMapper,
+                             GrantBatchErrorMapper failMapper,
+                             ClaimTicketMapper claimRequestMapper,
+                             OfferPlanService templateService,
+                             VoucherClaimService claimService,
+                             MerchantAccessService merchantAccessService,
+                             IamUserMapper iamUserMapper,
+                             MarketingProperties properties,
+                             OfferPlanMapper templateMapper) {
         this.taskMapper = taskMapper;
         this.failMapper = failMapper;
         this.claimRequestMapper = claimRequestMapper;
@@ -57,6 +75,7 @@ public class GrantBatchService {
         this.merchantAccessService = merchantAccessService;
         this.iamUserMapper = iamUserMapper;
         this.properties = properties;
+        this.templateMapper = templateMapper;
     }
 
     public GrantBatch create(long templateId, byte[] file, String originalName) {
@@ -66,6 +85,10 @@ public class GrantBatchService {
     public GrantBatch create(long templateId, byte[] file, String originalName, LocalDateTime runAt) {
         var merchant = merchantAccessService.requireMerchant();
         OfferPlan template = templateService.requireOwned(templateId);
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime effectiveRunAt = runAt == null ? now : runAt;
+        // 批量发券创建前严格校验模板处于 OPEN 状态且当前/计划执行时间在模板有效期内。
+        validateTemplateForBatch(template, now, effectiveRunAt);
         if (file == null || file.length == 0) {
             throw new BizException(ErrorCode.VALIDATION, "发券文件不能为空");
         }
@@ -117,9 +140,29 @@ public class GrantBatchService {
         for (GrantBatchError fail : fails) {
             csv.append(fail.getRowNo()).append(',')
                     .append(fail.getUserId() == null ? "" : fail.getUserId()).append(',')
-                    .append(fail.getReason().replace(',', ' ')).append('\n');
+                    .append(escapeCsvField(fail.getReason())).append('\n');
         }
         return csv.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 对导出 CSV 的文本字段进行防公式注入转义与双引号包裹：
+     * 1) 将换行符归一为空格，防止破坏 CSV 行结构；
+     * 2) 以 =、+、-、@、Tab 开头的值前补单引号 '，阻断 Excel/WPS 表格公式注入；
+     * 3) 内部双引号双写转义并外层加双引号，遵循 RFC 4180 标准。
+     */
+    static String escapeCsvField(String raw) {
+        if (raw == null) {
+            return "\"\"";
+        }
+        String sanitized = raw.replace('\r', ' ').replace('\n', ' ');
+        if (!sanitized.isEmpty()) {
+            char first = sanitized.charAt(0);
+            if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t') {
+                sanitized = "'" + sanitized;
+            }
+        }
+        return "\"" + sanitized.replace("\"", "\"\"") + "\"";
     }
 
     public int scanDue() {
@@ -145,6 +188,18 @@ public class GrantBatchService {
         GrantBatch task = taskMapper.selectById(taskId);
         if (task == null || !token.equals(task.getOwnerToken())) {
             return;
+        }
+        if (templateMapper != null) {
+            OfferPlan template = templateMapper.selectById(task.getPlanId());
+            LocalDateTime now = LocalDateTime.now();
+            try {
+                validateTemplateForBatch(template, now, now);
+            } catch (BizException exception) {
+                recordFail(taskId, token, 0, null, exception.getMessage());
+                refreshCounts(taskId, token, task.getTotalCount() == null ? 0 : task.getTotalCount());
+                finish(task, token, GrantBatchStatus.FAILED);
+                return;
+            }
         }
         List<BatchUserRow> rows;
         try {
@@ -271,6 +326,22 @@ public class GrantBatchService {
             throw new BizException(ErrorCode.SYSTEM, "发券目录不可用");
         }
         return path;
+    }
+
+    private static void validateTemplateForBatch(OfferPlan template, LocalDateTime now, LocalDateTime targetTime) {
+        if (template == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "优惠券模板不存在");
+        }
+        if (template.getStatus() != OfferPlanStatus.OPEN) {
+            throw new BizException(ErrorCode.VALIDATION, "优惠券模板已关闭，不能批量发券");
+        }
+        if (template.getUsableUntil() != null
+                && (now.isAfter(template.getUsableUntil()) || targetTime.isAfter(template.getUsableUntil()))) {
+            throw new BizException(ErrorCode.VALIDATION, "优惠券模板已过有效期，不能批量发券");
+        }
+        if (template.getUsableFrom() != null && targetTime.isBefore(template.getUsableFrom())) {
+            throw new BizException(ErrorCode.VALIDATION, "计划发券时间早于模板生效时间，不能批量发券");
+        }
     }
 
     private String safeName(String originalName) {

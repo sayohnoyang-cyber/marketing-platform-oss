@@ -15,6 +15,13 @@ public final class OfferInventoryKeys {
         return RedisKeyPolicy.require("offer:plan:{" + planId + "}:inventory");
     }
 
+    /**
+     * 公开券展示规则缓存键（替代旧前缀 coupon:offer:）。
+     */
+    public static String publicOffer(long planId) {
+        return RedisKeyPolicy.require("offer:plan:{" + planId + "}:public");
+    }
+
     public static String planQuota(long userId, long planId) {
         return RedisKeyPolicy.require("offer:plan:{" + planId + "}:quota:" + userId);
     }

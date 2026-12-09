@@ -39,7 +39,8 @@ public class OfferPlanController {
     @GetMapping
     public Result<?> page(@RequestParam(defaultValue = "1") long page, @RequestParam(defaultValue = "20") long size) {
         var result = templateService.page(page, size);
-        result.getRecords().forEach(allocationService::fillUsage);
+        // 批量聚合填充每条模板的投放剩余与已发数量，消除循环查库的 N+1 问题。
+        allocationService.fillUsageBatch(result.getRecords());
         return Results.success(result);
     }
 

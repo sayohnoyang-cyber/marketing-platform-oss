@@ -34,10 +34,7 @@ public final class DiscountCalculator {
         BigDecimal discount = switch (template.getBenefitKind()) {
             case AMOUNT_OFF, AMOUNT_OFF_OVER -> maximum;
             case PERCENT_OFF -> {
-                if (!rule.hasNonNull("percentOff")) {
-                    throw new BizException(ErrorCode.VALIDATION, "percentOff 不能为空");
-                }
-                BigDecimal rate = new BigDecimal(rule.get("percentOff").asText());
+                BigDecimal rate = OfferPolicyRules.percentOff(rule);
                 BigDecimal value = orderAmount.multiply(rate).setScale(2, RoundingMode.HALF_UP);
                 yield value.min(maximum);
             }

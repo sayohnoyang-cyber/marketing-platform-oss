@@ -239,6 +239,41 @@ public class OfferInventoryService {
                 .sum();
     }
 
+    /**
+     * 批量聚合填充模板列表的投放剩余量与累计已发张数，仅执行 2 条 GROUP BY 查询以消除分页 N+1。
+     */
+    public void fillUsageBatch(java.util.List<OfferPlan> templates) {
+        if (templates == null || templates.isEmpty()) {
+            return;
+        }
+        java.util.List<Long> planIds = templates.stream()
+                .map(OfferPlan::getId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (planIds.isEmpty()) {
+            return;
+        }
+        java.util.Map<Long, OfferInventoryMapper.PlanInventorySummary> inventoryMap = allocationMapper.summarizeByPlanIds(planIds)
+                .stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        OfferInventoryMapper.PlanInventorySummary::getPlanId, s -> s, (a, b) -> a));
+        java.util.Map<Long, Integer> directMap = userMapper.countDirectClaimedByPlanIds(planIds)
+                .stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        IssuedVoucherMapper.PlanDirectClaimSummary::getPlanId,
+                        s -> s.getDirectCount() == null ? 0 : s.getDirectCount(),
+                        (a, b) -> a));
+        for (OfferPlan template : templates) {
+            OfferInventoryMapper.PlanInventorySummary summary = inventoryMap.get(template.getId());
+            int openRemaining = summary == null || summary.getOpenRemaining() == null ? 0 : summary.getOpenRemaining();
+            int allocatedClaimed = summary == null || summary.getClaimedTotal() == null ? 0 : summary.getClaimedTotal();
+            int directClaimed = directMap.getOrDefault(template.getId(), 0);
+            template.setOpenRemaining(openRemaining);
+            template.setIssuedCount(allocatedClaimed + directClaimed);
+        }
+    }
+
     public void fillUsage(OfferPlan template) {
         java.util.List<OfferInventory> rows = allocationMapper.selectList(Wrappers.<OfferInventory>lambdaQuery()
                 .eq(OfferInventory::getPlanId, template.getId()));

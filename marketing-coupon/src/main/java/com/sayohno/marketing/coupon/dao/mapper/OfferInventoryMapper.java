@@ -8,9 +8,36 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.List;
 
 @Mapper
 public interface OfferInventoryMapper extends BaseMapper<OfferInventory> {
+    /**
+     * 批量按模板聚合投放剩余量与已领量，供分页列表一次性填充，消除 N+1 查询。
+     */
+    @Select("""
+            <script>
+            SELECT plan_id AS planId,
+                   COALESCE(SUM(CASE WHEN status = 'open' THEN CASE WHEN quantity > claimed_count THEN quantity - claimed_count ELSE 0 END ELSE 0 END), 0) AS openRemaining,
+                   COALESCE(SUM(claimed_count), 0) AS claimedTotal
+            FROM offer_inventory
+            WHERE plan_id IN
+            <foreach collection="planIds" item="id" open="(" separator="," close=")">
+                #{id}
+            </foreach>
+            GROUP BY plan_id
+            </script>
+            """)
+    List<PlanInventorySummary> summarizeByPlanIds(@Param("planIds") Collection<Long> planIds);
+
+    @lombok.Data
+    class PlanInventorySummary {
+        private Long planId;
+        private Integer openRemaining;
+        private Integer claimedTotal;
+    }
+
     /**
      * 通过行级排他锁锁定投放库存行，防止冻结时与并发领券竞态导致凭空归还库存。
      */

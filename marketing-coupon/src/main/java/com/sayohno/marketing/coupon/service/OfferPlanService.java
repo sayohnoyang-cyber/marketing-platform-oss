@@ -13,6 +13,7 @@ import com.sayohno.marketing.coupon.enums.ApplyScope;
 import com.sayohno.marketing.coupon.enums.BenefitKind;
 import com.sayohno.marketing.coupon.enums.IssuerScope;
 import com.sayohno.marketing.coupon.enums.OfferPlanStatus;
+import com.sayohno.marketing.coupon.redis.OfferInventoryKeys;
 import com.sayohno.marketing.coupon.stock.OfferStockGateway;
 import com.sayohno.marketing.identity.service.MerchantAccessService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -112,40 +113,53 @@ public class OfferPlanService {
                 .collect(java.util.stream.Collectors.toMap(OfferPlan::getId, t -> t, (a, b) -> a));
     }
 
-    /** Public offer fields only. The caller must resolve the owning campaign first. */
+    /**
+     * 公开展示券信息，采用标准 Cache-Aside 模式：先查 Redis，命中且归属校验通过则直接返回；
+     * 未命中时再回源数据库并写回规范键前缀的缓存。
+     */
     public java.util.Map<String, Object> publicOffer(long templateId, long merchantId) {
+        String key = OfferInventoryKeys.publicOffer(templateId);
+        var cache = redis.getIfAvailable();
+        if (cache != null) {
+            try {
+                String cached = cache.opsForValue().get(key);
+                if (cached != null && !cached.isBlank()) {
+                    PublicOfferSnapshot snapshot = json.readValue(cached, PublicOfferSnapshot.class);
+                    if (snapshot.merchantId() != merchantId) {
+                        throw new BizException(ErrorCode.NOT_FOUND, "优惠券模板不存在");
+                    }
+                    return toPublicOfferMap(snapshot);
+                }
+            } catch (BizException exception) {
+                throw exception;
+            } catch (RuntimeException | com.fasterxml.jackson.core.JsonProcessingException ignored) {
+                // 可选读缓存不可用或旧格式反序列化失败时自动回源数据库。
+            }
+        }
         OfferPlan template = templateMapper.selectById(templateId);
         if (template == null || !Long.valueOf(merchantId).equals(template.getMerchantId())) {
             throw new BizException(ErrorCode.NOT_FOUND, "优惠券模板不存在");
         }
-        java.util.Map<String, Object> offer = new java.util.LinkedHashMap<>();
-        offer.put("couponName", template.getTitle());
-        offer.put("couponRule", template.getBenefitPolicy());
-        offer.put("couponValidEndTime", template.getUsableUntil());
-        offer.put("couponStatus", template.getStatus());
-        var cache = redis.getIfAvailable();
+        PublicOfferSnapshot snapshot = PublicOfferSnapshot.from(template);
         if (cache != null) {
             try {
-                String encoded = json.writeValueAsString(offer);
-                String key = "coupon:offer:" + templateId + ":" + com.sayohno.marketing.common.hash.RequestHashes.sha256(encoded);
-                String value = cache.opsForValue().get(key);
-                if (encoded.equals(value)) return offer;
-                cache.opsForValue().set(key, encoded, java.time.Duration.ofMinutes(5));
+                cache.opsForValue().set(key, json.writeValueAsString(snapshot), java.time.Duration.ofMinutes(5));
             } catch (RuntimeException | com.fasterxml.jackson.core.JsonProcessingException ignored) {
-                // Offer reads remain available when the optional read cache is unavailable.
+                // 缓存回填失败不影响主读链路。
             }
         }
-        return offer;
+        return toPublicOfferMap(snapshot);
     }
 
     public java.util.Map<String, Object> warmOffer(long templateId) {
         OfferPlan template = requireOwned(templateId);
         var cache = redis.getIfAvailable();
         if (cache == null) return java.util.Map.of("status", "UNVERIFIED", "detail", "Redis未启用，无法读回券规则缓存");
-        var offer = publicOffer(templateId, template.getMerchantId());
+        String key = OfferInventoryKeys.publicOffer(templateId);
+        PublicOfferSnapshot snapshot = PublicOfferSnapshot.from(template);
         try {
-            String encoded = json.writeValueAsString(offer);
-            String key = "coupon:offer:" + templateId + ":" + com.sayohno.marketing.common.hash.RequestHashes.sha256(encoded);
+            String encoded = json.writeValueAsString(snapshot);
+            cache.opsForValue().set(key, encoded, java.time.Duration.ofMinutes(5));
             boolean matched = encoded.equals(cache.opsForValue().get(key));
             return java.util.Map.of("status", matched ? "SUCCEEDED" : "FAILED", "detail", matched ? "券展示规则缓存写入并读回一致" : "券规则缓存读回不一致");
         } catch (com.fasterxml.jackson.core.JsonProcessingException exception) { throw new IllegalStateException(exception); }
@@ -158,7 +172,14 @@ public class OfferPlanService {
             throw new BizException(ErrorCode.VALIDATION, "增加库存必须大于 0");
         }
         OfferPlan template = requireOwned(templateId);
+        if (template.getStatus() == OfferPlanStatus.CLOSED) {
+            throw new BizException(ErrorCode.CONFLICT, "已关闭的优惠券模板不能增加库存");
+        }
         if (templateMapper.increaseStock(templateId, merchant.getMerchantId(), count, LocalDateTime.now()) != 1) {
+            OfferPlan latest = templateMapper.selectById(templateId);
+            if (latest != null && latest.getStatus() == OfferPlanStatus.CLOSED) {
+                throw new BizException(ErrorCode.CONFLICT, "已关闭的优惠券模板不能增加库存");
+            }
             throw new BizException(ErrorCode.NOT_FOUND, "优惠券模板不存在");
         }
         // 在数据库事务提交后再同步增加 Redis 模板库存，避免回滚导致缓存漂移。
@@ -186,7 +207,7 @@ public class OfferPlanService {
             template.setClaimPolicy(claimPolicy);
         }
         if (benefitPolicy != null && !benefitPolicy.isBlank()) {
-            OfferPolicyRules.parse(benefitPolicy, "核销规则");
+            OfferPolicyRules.validateBenefitPolicy(template.getBenefitKind(), benefitPolicy);
             template.setBenefitPolicy(benefitPolicy);
         }
         if (!template.getUsableUntil().isAfter(template.getUsableFrom())) {
@@ -198,6 +219,7 @@ public class OfferPlanService {
                     templateId, template.getUsableFrom(), template.getUsableUntil(), maxClaimsPerUser));
         }
         templateMapper.updateById(template);
+        evictPublicOfferAfterCommit(templateId);
         log(templateId, merchant.getUserId(), "REVISE", null);
         return template;
     }
@@ -211,6 +233,7 @@ public class OfferPlanService {
         }
         template.setStatus(OfferPlanStatus.CLOSED);
         templateMapper.updateById(template);
+        evictPublicOfferAfterCommit(templateId);
         log(templateId, merchant.getUserId(), "TERMINATE", null);
         return template;
     }
@@ -236,7 +259,45 @@ public class OfferPlanService {
             throw new BizException(ErrorCode.VALIDATION, "领取时间不合法");
         }
         OfferPolicyRules.maxClaimsPerUser(claimPolicy);
-        OfferPolicyRules.parse(benefitPolicy, "核销规则");
+        OfferPolicyRules.validateBenefitPolicy(type, benefitPolicy);
+    }
+
+    private void evictPublicOfferAfterCommit(long templateId) {
+        TransactionAfterCommit.run(() -> {
+            var cache = redis.getIfAvailable();
+            if (cache != null) {
+                try {
+                    cache.delete(OfferInventoryKeys.publicOffer(templateId));
+                } catch (RuntimeException ignored) {
+                    // 缓存失效失败不阻断已提交的数据库事务，依赖 5 分钟短 TTL 兜底过期。
+                }
+            }
+        });
+    }
+
+    private static java.util.Map<String, Object> toPublicOfferMap(PublicOfferSnapshot snapshot) {
+        java.util.Map<String, Object> offer = new java.util.LinkedHashMap<>();
+        offer.put("couponName", snapshot.couponName());
+        offer.put("couponRule", snapshot.couponRule());
+        offer.put("couponValidEndTime", snapshot.couponValidEndTime());
+        offer.put("couponStatus", snapshot.couponStatus());
+        return offer;
+    }
+
+    record PublicOfferSnapshot(long merchantId,
+                               String couponName,
+                               String couponRule,
+                               LocalDateTime couponValidEndTime,
+                               OfferPlanStatus couponStatus) {
+        static PublicOfferSnapshot from(OfferPlan template) {
+            return new PublicOfferSnapshot(
+                    template.getMerchantId(),
+                    template.getTitle(),
+                    template.getBenefitPolicy(),
+                    template.getUsableUntil(),
+                    template.getStatus()
+            );
+        }
     }
 
     private void log(long templateId, long operatorId, String operation, String detail) {
