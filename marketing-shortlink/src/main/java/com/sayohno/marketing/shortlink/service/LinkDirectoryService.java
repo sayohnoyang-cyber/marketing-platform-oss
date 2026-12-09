@@ -26,8 +26,12 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.net.InetAddress;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ThreadLocalRandom;
 
 @Service
@@ -347,11 +351,115 @@ public class LinkDirectoryService {
         return link;
     }
 
-    private void validateOrigin(String originUrl) {
-        if (originUrl == null || originUrl.length() > 2048
-                || !(originUrl.startsWith("https://") || originUrl.startsWith("http://"))) {
+    /**
+     * 严格校验短链目标地址：
+     * 1. 仅允许 http/https 且长度不超过 2048，拒绝包含控制字符或无法解析的非法 URI；
+     * 2. 拦截内网、回环及云元数据地址以防范开放重定向/内网探测，同时放行与当前 publicBaseUrl 同源的本地活动入口。
+     */
+    void validateOrigin(String originUrl) {
+        if (originUrl == null) {
             throw new BizException(ErrorCode.VALIDATION, "原始链接必须以 http 或 https 开头");
         }
+        String trimmed = originUrl.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 2048
+                || !(trimmed.startsWith("https://") || trimmed.startsWith("http://"))) {
+            throw new BizException(ErrorCode.VALIDATION, "原始链接必须以 http 或 https 开头");
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            if (ch <= 0x1F || ch == 0x7F || Character.isWhitespace(ch)) {
+                throw new BizException(ErrorCode.VALIDATION, "原始链接包含非法字符");
+            }
+        }
+        URI uri;
+        try {
+            uri = new URI(trimmed);
+        } catch (URISyntaxException exception) {
+            throw new BizException(ErrorCode.VALIDATION, "原始链接格式不正确");
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String host = uri.getHost();
+        if ((!"http".equals(scheme) && !"https".equals(scheme)) || host == null || host.isBlank()) {
+            throw new BizException(ErrorCode.VALIDATION, "原始链接缺少有效域名");
+        }
+        if (uri.getRawUserInfo() != null) {
+            throw new BizException(ErrorCode.VALIDATION, "原始链接不允许包含认证信息");
+        }
+        if (matchesConfiguredPublicBase(uri)) {
+            return;
+        }
+        if (isPrivateOrLoopbackHost(host)) {
+            throw new BizException(ErrorCode.VALIDATION, "原始链接不允许指向本机或内网地址");
+        }
+    }
+
+    private boolean matchesConfiguredPublicBase(URI target) {
+        if (properties == null || properties.getShortlink() == null) {
+            return false;
+        }
+        String baseUrl = properties.getShortlink().getPublicBaseUrl();
+        if (baseUrl == null || baseUrl.isBlank()) {
+            return false;
+        }
+        try {
+            URI configured = new URI(baseUrl.trim());
+            return target.getScheme().equalsIgnoreCase(configured.getScheme())
+                    && target.getAuthority() != null
+                    && target.getAuthority().equalsIgnoreCase(configured.getAuthority());
+        } catch (URISyntaxException ignored) {
+            return false;
+        }
+    }
+
+    static boolean isPrivateOrLoopbackHost(String rawHost) {
+        String host = rawHost.toLowerCase(Locale.ROOT);
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length() - 1);
+        }
+        if ("localhost".equals(host) || host.endsWith(".localhost") || host.endsWith(".local")
+                || host.endsWith(".internal") || "metadata.google.internal".equals(host)) {
+            return true;
+        }
+        // 仅对 IPv4/IPv6 字面量做本地网段判断，不触发外部 DNS 解析避免离线阻塞
+        if (!isIpLiteral(host)) {
+            return false;
+        }
+        try {
+            InetAddress address = InetAddress.getByName(host);
+            if (address.isAnyLocalAddress()
+                    || address.isLoopbackAddress()
+                    || address.isLinkLocalAddress()
+                    || address.isSiteLocalAddress()
+                    || address.isMulticastAddress()) {
+                return true;
+            }
+            byte[] bytes = address.getAddress();
+            if (bytes.length == 4) {
+                int b0 = bytes[0] & 0xFF;
+                int b1 = bytes[1] & 0xFF;
+                // 拦截 CGNAT 100.64.0.0/10 与云元数据段 169.254.0.0/16 及 0.0.0.0/8
+                if (b0 == 0 || (b0 == 100 && (b1 & 0xC0) == 64) || (b0 == 169 && b1 == 254)) {
+                    return true;
+                }
+            } else if (bytes.length == 16) {
+                int first = bytes[0] & 0xFF;
+                // 拦截 IPv6 唯一本地地址 fc00::/7
+                if ((first & 0xFE) == 0xFC) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
+    private static boolean isIpLiteral(String host) {
+        if (host.contains(":")) {
+            return true;
+        }
+        // 兼容标准点分十进制及纯数字/十六进制 IPv4 变形写法
+        return host.matches("[0-9.]+") || host.matches("0x[0-9a-f.]+");
     }
 
     private void rememberBloom(String fullShortUrl) {
