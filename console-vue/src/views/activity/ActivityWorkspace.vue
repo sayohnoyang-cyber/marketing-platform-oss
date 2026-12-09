@@ -19,7 +19,7 @@
           <div>
             <span class="flow-label">当前活动</span>
             <strong>{{ activity.name }}</strong>
-            <span class="pill">{{ phaseText(displayPhase(activity)) }}</span>
+            <span class="pill" :class="phasePillClass(displayPhase(activity))">{{ phaseText(displayPhase(activity)) }}</span>
             <p :title="activity.couponName">{{ activity.couponName || '尚未选券' }} · 主链{{ activity.fullShortUrl ? '已生成' : '未生成' }} · {{ activity.enabledChannels || channelCount }} 个有效渠道</p>
           </div>
           <div class="flow-summary-metrics">
@@ -34,8 +34,8 @@
         </div>
       <nav ref="stepNavigation" class="stepper" aria-label="活动配置步骤">
         <router-link v-for="(step, index) in steps" :key="step.path" :to="`/activities/${activity.id}/${step.path}`" custom v-slot="{ navigate, isExactActive }">
-          <button type="button" :class="{ on: isExactActive }" :aria-current="isExactActive ? 'step' : null" @click="navigate">
-            <span class="step-number" aria-hidden="true">{{ String(index + 1).padStart(2, '0') }}</span><strong>{{ step.label }}</strong>
+          <button type="button" :class="{ on: isExactActive, done: isStepDone(step.path) }" :aria-current="isExactActive ? 'step' : null" @click="navigate">
+            <span class="step-number" aria-hidden="true">{{ isStepDone(step.path) ? '✓' : String(index + 1).padStart(2, '0') }}</span><strong>{{ step.label }}</strong>
           </button>
         </router-link>
       </nav>
@@ -82,7 +82,7 @@
 <script>
 import { listForecasts, listPreparationRuns, activityChecks, getActivity, offlineActivity, openMainLink, publishActivity, terminateActivity } from '@/api/campaign'
 import { copyText } from '@/lib/clipboard'
-import { clockLabel, displayPhase, formatNumber, leftOf, phaseText } from './format'
+import { clockLabel, displayPhase, formatNumber, leftOf, phasePillClass, phaseText } from './format'
 import StudioModal from '@/components/StudioModal.vue'
 
 export default {
@@ -166,7 +166,20 @@ export default {
       if (this.actionError) this.dialogError = this.actionError
       else { this.closeDialog(); this.notice = { publish: '活动已发布', offline: '活动已下线，投放已保留', terminate: '活动已终止' }[action] }
     },
-    phaseText, displayPhase, formatNumber, leftOf, clockLabel,
+    phaseText, phasePillClass, displayPhase, formatNumber, leftOf, clockLabel,
+    // 根据活动当前配置进度与所处生命周期，计算七步工作台各步骤是否已达成
+    isStepDone(stepPath) {
+      if (!this.activity) return false
+      const phase = displayPhase(this.activity)
+      if (stepPath === 'info') return Boolean(this.activity.name && this.activity.startTime && this.activity.endTime)
+      if (stepPath === 'pick') return Boolean(this.activity.planId && Number(this.activity.quantity) > 0)
+      if (stepPath === 'link') return Boolean(this.mainLink?.fullShortUrl || this.activity.fullShortUrl)
+      if (stepPath === 'forecast') return Boolean(this.forecastInfo)
+      if (stepPath === 'prepare') return Boolean(this.preparationInfo && this.preparationInfo.status === 'SUCCEEDED' && !this.preparationInfo.stale)
+      if (stepPath === 'live') return ['LIVE', 'SOLDOUT', 'ENDED', 'CANCELLED'].includes(phase)
+      if (stepPath === 'review') return ['ENDED', 'CANCELLED'].includes(phase)
+      return false
+    },
     async load() {
       const id = this.$route.params.activityId
       const token = ++this.requestToken

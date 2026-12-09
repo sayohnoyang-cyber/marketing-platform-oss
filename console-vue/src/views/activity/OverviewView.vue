@@ -151,7 +151,7 @@
           <tbody>
             <tr v-for="item in rows" :key="item.id">
               <td><strong>{{ item.name }}</strong><small>{{ rangeText(item) }}</small></td>
-              <td><span class="pill" :class="{ amber: item.phase === 'WARMUP' }">{{ phaseText(item.phase) }}</span></td>
+              <td><span class="pill" :class="phasePillClass(displayPhase(item))">{{ phaseText(displayPhase(item)) }}</span></td>
               <td>{{ item.couponName || '未选券' }}</td>
               <td>{{ item.channelCount || 0 }} 个</td>
               <td>{{ formatNumber(item.visits) }} / {{ formatNumber(item.claimed) }}</td>
@@ -169,7 +169,7 @@
 import EmptyState from '@/components/EmptyState.vue'
 import TrafficTrend from './TrafficTrend.vue'
 import { trafficOverview, listActivities } from '@/api/campaign'
-import { activityPath, clockLabel, dayRange, displayPhase, formatNumber, leftOf, phaseText, stepFor } from './format'
+import { activityPath, clockLabel, dayRange, displayPhase, formatNumber, leftOf, phasePillClass, phaseText, stepFor } from './format'
 
 const DOT_GAP = 20
 const WAVE_PERIOD = 3.6
@@ -292,7 +292,7 @@ export default {
       this.current = this.rows[next]
       this.$nextTick(() => this.$el.querySelector('.ov-tab[aria-selected="true"]')?.focus())
     },
-    phaseText, left: leftOf, formatNumber, clockLabel, activityPath,
+    phaseText, phasePillClass, displayPhase, left: leftOf, formatNumber, clockLabel, activityPath,
     actionText(item) {
       const step = stepFor(item)
       if (step === 'pick') return '继续配置'

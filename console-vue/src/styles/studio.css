@@ -69,6 +69,11 @@ h1 { font-size: 34px; line-height: 1.2; letter-spacing: -0.01em; font-weight: 50
   position: absolute; left: 8px; right: 8px; bottom: 48px; background: #fff;
   border: 1px solid var(--line); border-radius: 12px; padding: 6px; box-shadow: 0 8px 24px #14141314;
 }
+.menu-pop-action {
+  display: flex; width: 100%; align-items: center; gap: 12px; padding: 9px 12px; margin: 4px 0 0;
+  border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; color: #b43b2a; font-size: 14px; text-align: left;
+}
+.menu-pop-action:hover { background: #fdf1ef; }
 .shell > main { margin-left: 240px; min-height: 100vh; min-width: 0; }
 .topbar {
   height: 56px; display: flex; align-items: center; padding: 0 48px;
@@ -133,10 +138,15 @@ h1 { font-size: 34px; line-height: 1.2; letter-spacing: -0.01em; font-weight: 50
 .hbar u { display: block; height: 100%; background: #c6613f; text-decoration: none; }
 .sectionhead, .tabletop { display: flex; justify-content: space-between; align-items: center; padding: 20px 24px; }
 .sectionhead h2, .tabletop h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.015em; }
-.pill { display: inline-block; background: var(--cloud); color: var(--ink2); border-radius: 999px; padding: 3px 10px; font-size: 12px; }
-.pill.amber { background: #f7ebd0; color: #7a5316; }
+.pill { display: inline-block; background: var(--cloud); color: var(--ink2); border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 500; }
+.pill.amber, .pill.pill-warmup { background: #f7ebd0; color: #8a5a12; }
+.pill.pill-live { background: #e8f1df; color: #47632d; }
+.pill.pill-alert { background: #fae7e2; color: #b43b2a; }
+.pill.pill-draft { background: #e7f0f8; color: #36648b; }
+.pill.pill-ended { background: #ecebe6; color: #6e6c66; }
 .checkrow { display: flex; justify-content: space-between; gap: 16px; align-items: center; margin: 13px 0; font-size: 13px; color: var(--ink2); }
 .linkbtn { color: var(--clayd); font-size: 13px; font-weight: 500; background: none; padding: 0; }
+.linkbtn.link-danger { color: #b43b2a; }
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; color: var(--muted); font-size: 12px; font-weight: 500; padding: 12px 24px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 td { padding: 16px 24px; border-bottom: 1px solid #efede4; color: var(--ink2); font-size: 13px; }
@@ -164,6 +174,8 @@ td small { color: var(--muted); font-size: 12px; }
 .stepper button.on, .stepper a.exact { background: #fff; box-shadow: 0 1px 3px #14141314; }
 .stepper strong { display: block; font-size: 15px; margin: 0; color: var(--ink2); font-weight: 500; }
 .stepper button.on strong { color: var(--ink); }
+.stepper button.done .step-number { color: var(--olive); font-weight: 600; }
+.stepper button.done strong { color: var(--ink); }
 .stephead { display: flex; justify-content: space-between; gap: 16px; align-items: flex-end; margin-bottom: 18px; }
 .stephead h2 { margin: 0 0 6px; font-size: 22px; }
 .flow-summary, .main-card { display: flex; justify-content: space-between; gap: 24px; align-items: center; padding: 24px 28px; margin-bottom: 24px; flex-wrap: wrap; }

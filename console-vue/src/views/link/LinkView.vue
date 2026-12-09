@@ -65,6 +65,7 @@
               <td><span class="pill">{{ item.page }}</span></td>
               <td><div class="row-actions">
                 <button class="linkbtn copy-link" type="button" :disabled="!item.url || copyingUrl === item.url" @click="copy(item.url)">{{ copyingUrl === item.url ? '复制中…' : copiedUrl === item.url ? '已复制' : '复制' }}</button>
+                <button class="linkbtn" type="button" :disabled="!item.url" @click="openQr(item)">二维码</button>
                 <router-link v-if="item.kind !== '普通短链'" class="linkbtn" :to="`/preview?activity=${item.activityId}&source=${item.source}`">预览入口</router-link>
                 <button v-else class="linkbtn" type="button" @click="editPlain(item)">改地址</button>
                 <button class="linkbtn" type="button" @click="requestToggle(item)">{{ item.on ? '停用' : '启用' }}</button>
@@ -83,10 +84,23 @@
       <form v-else @submit.prevent="createPlain">
         <label class="field">短链名称<input v-model.trim="linkName" required maxlength="128" /></label>
         <label class="field">原始链接<input v-model.trim="originUrl" type="url" required placeholder="https://" /></label>
-        <label class="field">归属活动（选填）<ActivityPicker v-model="createActivity" label="归属活动" clear-label="不归属活动" /></label>
+        <label class="field">自定义后缀（选填，2–12 位字母或数字）<input v-model.trim="customShortUri" pattern="[A-Za-z0-9]{2,12}" maxlength="12" placeholder="不填则自动生成短码" /></label>
+        <label class="field">有效期（选填，留空长期有效）<input v-model="validDate" type="datetime-local" /></label>
+        <label class="field">归属活动（选填）
+          <ActivityPicker v-model="createActivity" label="归属活动" clear-label="不归属活动" />
+          <small class="field-warn">关联活动仅作短链归类展示，不计入活动领券归因；如需按渠道统计领券转化，请在活动「配渠道」步骤创建渠道入口。</small>
+        </label>
         <p v-if="formError" class="form-alert" role="alert">{{ formError }}</p>
         <div class="actions modal-actions"><button class="btn" type="button" :disabled="saving" @click="show = false">取消</button><button class="btn primary" :disabled="saving">{{ saving ? '生成中…' : '生成短链' }}</button></div>
       </form>
+    </StudioModal>
+    <StudioModal v-if="qrItem" :title="`${qrItem.name || '短链'} · 二维码`" @close="qrItem = null; qrDataUrl = ''">
+      <img v-if="qrDataUrl" class="qr-large" :src="qrDataUrl" alt="短链二维码" />
+      <p class="note entry-url">{{ qrItem.url }}</p>
+      <div class="actions modal-actions">
+        <button class="btn" type="button" @click="qrItem = null; qrDataUrl = ''">关闭</button>
+        <a v-if="qrDataUrl" class="btn primary" :href="qrDataUrl" :download="`${qrItem.name || '短链'}-二维码.png`">下载二维码</a>
+      </div>
     </StudioModal>
     <StudioModal v-if="editing" title="修改原始链接" :busy="saving" @close="editing = null">
       <form @submit.prevent="saveOrigin"><label class="field">新的原始链接<input v-model.trim="editOrigin" type="url" required /></label><p class="note entry-url">当前：{{ editing.origin }}</p><p v-if="formError" class="form-alert" role="alert">{{ formError }}</p><div class="actions modal-actions"><button class="btn" type="button" :disabled="saving" @click="editing = null">取消</button><button class="btn primary" :disabled="saving">确认修改</button></div></form>
@@ -98,6 +112,7 @@
 </template>
 
 <script>
+import QRCode from 'qrcode'
 import EntryLink from '@/components/EntryLink.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import StudioModal from '@/components/StudioModal.vue'
@@ -105,7 +120,7 @@ import DotStage from '@/components/DotStage.vue'
 import { copyText } from '@/lib/clipboard'
 import { setChannelEnabled, setMainEnabled } from '@/api/campaign'
 import { createLink, updateLink, listLinkDirectory } from '@/api/link'
-import { formatNumber } from '@/views/activity/format'
+import { formatNumber, fromLocalInput } from '@/views/activity/format'
 
 import ActivityPicker from '@/components/ActivityPicker.vue'
 import { requestId } from '@/lib/requestId.mjs'
@@ -117,7 +132,7 @@ export default {
     return {
       summary: null, statsDefinition: '', tones: ['#c6613f','#788c5d','#6a9bcc','#c8a26b','#8a7fb0'], rows: [], filter: 'ALL', selectedActivity: null, keyword: '', stateFilter: 'ALL', page: 1, pageSize: 20, appliedPageSize: 20, total: 0, requestToken: 0,
       copyingUrl: '', copiedUrl: '', copyMessage: '', copyTimer: null, manualCopyUrl: '',
-      createdLink: null, createdCopied: false, linkName: '', createActivity: null, editing: null, stopping: null, editOrigin: '', notice: '', formError: '', pendingKey: '', pendingSignature: '', show: false, originUrl: '', loading: false, saving: false, error: ''
+      createdLink: null, createdCopied: false, linkName: '', customShortUri: '', validDate: '', createActivity: null, editing: null, stopping: null, editOrigin: '', qrItem: null, qrDataUrl: '', notice: '', formError: '', pendingKey: '', pendingSignature: '', show: false, originUrl: '', loading: false, saving: false, error: ''
     }
   },
   computed: {
@@ -206,8 +221,18 @@ export default {
     },
     openCreate() {
       this.createdLink = null; this.createdCopied = false; this.formError = ''
+      this.customShortUri = ''; this.validDate = ''
       this.createActivity = this.selectedActivity
       this.show = true
+    },
+    async openQr(item) {
+      if (!item?.url) return
+      try {
+        this.qrDataUrl = await QRCode.toDataURL(item.url, { margin: 2, width: 480 })
+        this.qrItem = item
+      } catch {
+        this.error = '二维码生成失败，请重试'
+      }
     },
     async copyCreated() { this.createdCopied = await this.copy(this.createdLink.fullShortUrl) },
     async createPlain() {
@@ -216,11 +241,22 @@ export default {
       try {
         const url = new URL(this.originUrl)
         if (!['http:', 'https:'].includes(url.protocol)) throw new Error('原始链接须以 http:// 或 https:// 开头')
-        const signature = JSON.stringify([this.createActivity?.id, this.originUrl, this.linkName])
+        if (this.customShortUri && !/^[A-Za-z0-9]{2,12}$/.test(this.customShortUri)) {
+          throw new Error('自定义后缀只能使用 2–12 位字母或数字')
+        }
+        const validDate = this.validDate ? fromLocalInput(this.validDate) : null
+        const signature = JSON.stringify([this.createActivity?.id, this.originUrl, this.linkName, this.customShortUri, validDate])
         if (signature !== this.pendingSignature || !this.pendingKey) { this.pendingSignature = signature; this.pendingKey = requestId() }
-        const response = await createLink({ originUrl: this.originUrl, name: this.linkName, activityId: this.createActivity?.id || null, idempotencyKey: this.pendingKey })
+        const response = await createLink({
+          originUrl: this.originUrl,
+          name: this.linkName,
+          shortUri: this.customShortUri || null,
+          validDate,
+          activityId: this.createActivity?.id || null,
+          idempotencyKey: this.pendingKey
+        })
         this.createdLink = response.data; this.createdCopied = false
-        this.originUrl = ''; this.linkName = ''; this.pendingKey = ''; this.notice = ''
+        this.originUrl = ''; this.linkName = ''; this.customShortUri = ''; this.validDate = ''; this.pendingKey = ''; this.notice = ''
         await this.load()
       } catch (error) {
         this.formError = error?.message || '短链创建失败'

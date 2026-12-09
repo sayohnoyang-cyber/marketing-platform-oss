@@ -51,13 +51,25 @@
         </div>
       </DotStage>
 
+      <p v-if="notice" class="flow-message" role="status">{{ notice }}</p>
       <div class="card">
-        <div class="tabletop">
+        <div class="tabletop list-tabletop">
           <h2>
             {{ activeCardLabel }} <span>{{ filtered.length }} 个活动</span>
             <button v-if="statusFilter !== 'ALL'" class="linkbtn clear-filter" type="button" @click="toggleFilter('ALL')">查看全部</button>
           </h2>
-          <input v-model.trim="keyword" placeholder="搜索活动名称…" aria-label="搜索活动名称" />
+          <div class="list-controls">
+            <select v-model="statusFilter" class="status-select" aria-label="按活动状态筛选">
+              <option value="ALL">全部状态（{{ rows.length }}）</option>
+              <option value="DRAFT">草稿（{{ count('DRAFT') }}）</option>
+              <option value="WARMUP">预热中（{{ count('WARMUP') }}）</option>
+              <option value="LIVE">进行中（{{ count('LIVE') }}）</option>
+              <option value="OFFLINE_GROUP">已下线 / 已暂停（{{ offlineCount }}）</option>
+              <option value="ENDED_GROUP">已结束 / 已终止（{{ endedCount }}）</option>
+              <option value="PENDING">待处理事项</option>
+            </select>
+            <input v-model.trim="keyword" placeholder="搜索活动名称…" aria-label="搜索活动名称" />
+          </div>
         </div>
         <EmptyState v-if="!filtered.length" :title="keyword || statusFilter !== 'ALL' ? '没有匹配的活动' : '暂无活动'">
           <button v-if="keyword || statusFilter !== 'ALL'" class="btn" @click="keyword = ''; statusFilter = 'ALL'">清除筛选</button>
@@ -71,7 +83,7 @@
             <tbody>
               <tr v-for="item in filtered" :key="item.id">
                 <td><strong>{{ item.name }}</strong><small>{{ dayRange(item) }}</small></td>
-                <td><span class="pill" :class="{ amber: item.phase === 'WARMUP' }">{{ phaseText(displayPhase(item)) }}</span></td>
+                <td><span class="pill" :class="phasePillClass(displayPhase(item))">{{ phaseText(displayPhase(item)) }}</span></td>
                 <td>
                   <template v-if="item.couponName"><strong>{{ item.couponName }}</strong><small>{{ formatNumber(item.quantity) }} 张</small></template>
                   <small v-else>未选券</small>
@@ -82,7 +94,13 @@
                   {{ item.checksPassed || 0 }} / {{ item.checksTotal || 0 }}
                   <div class="cellprogress"><span :style="{ width: readyWidth(item), background: isFullReady(item) ? '#5b7040' : '#b87e18' }"></span></div>
                 </td>
-                <td><router-link class="linkbtn" :to="activityPath(item, 'info')">进入配置</router-link></td>
+                <td>
+                  <div class="row-actions">
+                    <!-- 按活动当前阶段智能直达对应工作台步骤 -->
+                    <router-link class="linkbtn" :to="activityPath(item)">{{ entryActionLabel(item) }}</router-link>
+                    <button v-if="item.fullShortUrl" class="linkbtn" type="button" @click="copyMainLink(item)">复制主链</button>
+                  </div>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -96,7 +114,8 @@
 import EmptyState from '@/components/EmptyState.vue'
 import DotStage from '@/components/DotStage.vue'
 import { listActivities } from '@/api/campaign'
-import { activityPath, dayRange, displayPhase, formatNumber, phaseText } from './format'
+import { copyText } from '@/lib/clipboard'
+import { activityPath, dayRange, displayPhase, formatNumber, phasePillClass, phaseText } from './format'
 
 const STAGE_PALETTES = {
   ALL: [[91, 112, 64], [82, 126, 168]],
@@ -109,7 +128,7 @@ const STAGE_PALETTES = {
 export default {
   components: { EmptyState, DotStage },
   data() {
-    return { rows: [], keyword: '', statusFilter: 'ALL', loading: false, error: '' }
+    return { rows: [], keyword: '', statusFilter: 'ALL', loading: false, error: '', notice: '' }
   },
   computed: {
     stagePalette() {
@@ -129,14 +148,30 @@ export default {
       ]
     },
     activeCardLabel() {
-      return { ALL: '全部活动', DRAFT: '草稿活动', WARMUP: '预热中活动', LIVE: '进行中活动', PENDING: '有待处理事项' }[this.statusFilter] || '全部活动'
+      return {
+        ALL: '全部活动',
+        DRAFT: '草稿活动',
+        WARMUP: '预热中活动',
+        LIVE: '进行中活动',
+        OFFLINE_GROUP: '已下线 / 已暂停',
+        ENDED_GROUP: '已结束 / 已终止',
+        PENDING: '有待处理事项'
+      }[this.statusFilter] || '全部活动'
+    },
+    offlineCount() {
+      return this.rows.filter((item) => ['OFFLINE', 'PAUSED'].includes(item.phase)).length
+    },
+    endedCount() {
+      return this.rows.filter((item) => ['ENDED', 'CANCELLED', 'TERMINATED'].includes(item.phase)).length
     },
     filtered() {
       const word = this.keyword.toLowerCase()
       return this.rows.filter((item) => {
         if (word && !String(item.name).toLowerCase().includes(word)) return false
         if (this.statusFilter === 'ALL') return true
-        if (this.statusFilter === 'PENDING') return !['OFFLINE', 'ENDED', 'CANCELLED'].includes(item.phase) && (item.pending?.length || 0) > 0
+        if (this.statusFilter === 'OFFLINE_GROUP') return ['OFFLINE', 'PAUSED'].includes(item.phase)
+        if (this.statusFilter === 'ENDED_GROUP') return ['ENDED', 'CANCELLED', 'TERMINATED'].includes(item.phase)
+        if (this.statusFilter === 'PENDING') return !['OFFLINE', 'ENDED', 'CANCELLED', 'TERMINATED'].includes(item.phase) && (item.pending?.length || 0) > 0
         return item.phase === this.statusFilter
       })
     },
@@ -150,7 +185,23 @@ export default {
     this.load()
   },
   methods: {
-    phaseText, displayPhase, formatNumber, dayRange, activityPath,
+    phaseText, phasePillClass, displayPhase, formatNumber, dayRange, activityPath,
+    entryActionLabel(item) {
+      const phase = displayPhase(item)
+      if (phase === 'LIVE' || phase === 'SOLDOUT') return '进入开场'
+      if (phase === 'ENDED' || phase === 'CANCELLED') return '查看复盘'
+      if (phase === 'WARMUP') return '预热检查'
+      return '继续配置'
+    },
+    async copyMainLink(item) {
+      if (!item?.fullShortUrl) return
+      try {
+        await copyText(item.fullShortUrl)
+        this.notice = `已复制「${item.name}」主链`
+      } catch {
+        this.notice = `复制失败，请手动复制主链：${item.fullShortUrl}`
+      }
+    },
     toggleFilter(key) {
       this.statusFilter = this.statusFilter === key ? 'ALL' : key
       this.$refs.actStage?.burst()
@@ -251,6 +302,9 @@ export default {
 .k-bar { height: 4px; border-radius: 4px; background: var(--cloud); overflow: hidden; }
 .k-bar span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .8s cubic-bezier(.2, .7, .2, 1); }
 .clear-filter { margin-left: 10px; font-size: 12px; font-weight: 500; }
+.list-tabletop { flex-wrap: wrap; gap: 12px; }
+.list-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.status-select { min-height: 36px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: #fff; color: var(--ink); }
 
 @keyframes act-turn { to { transform: rotate(360deg); } }
 @keyframes act-halo { from { transform: scale(1); opacity: .55; } to { transform: scale(1.9); opacity: 0; } }

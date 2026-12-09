@@ -14,7 +14,7 @@ async function source(name) {
 }
 const { createSandbox, previewPerson, previewSource, visitPreview, actPreview } = await source('previewSandbox')
 const { estimateForecast } = await source('forecastModel')
-const { couponFace, couponRuleText } = await source('format')
+const { couponFace, couponRuleText, phasePillClass } = await source('format')
 
 test('preview reservations and limits apply to the same person across channels', () => {
   const activity = { id: 'a', version: 1, quantity: 2, claimed: 0 }
@@ -234,8 +234,8 @@ test('paged link rows preserve shared short codes, channel attribution and opera
 async function linkHarness(list) {
   const text = await readFile(new URL('../src/views/link/LinkView.vue', import.meta.url), 'utf8')
   const script = text.match(/<script>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '').replace('export default', 'return')
-  const names = ['EntryLink','EmptyState','StudioModal','ActivityPicker','DotStage','copyText','setChannelEnabled','setMainEnabled','createLink','updateLink','listLinkDirectory','formatNumber','requestId','linkRows']
-  const options = Function(...names, script)({}, {}, {}, {}, {}, () => {}, () => {}, () => {}, () => {}, () => {}, list, value => value, requestId, linkRows)
+  const names = ['QRCode','EntryLink','EmptyState','StudioModal','ActivityPicker','DotStage','copyText','setChannelEnabled','setMainEnabled','createLink','updateLink','listLinkDirectory','formatNumber','fromLocalInput','requestId','linkRows']
+  const options = Function(...names, script)({ toDataURL: async () => 'data:image/png;base64,' }, {}, {}, {}, {}, {}, () => {}, () => {}, () => {}, () => {}, () => {}, list, value => value, value => value, requestId, linkRows)
   const vm = options.data()
   for (const [key, fn] of Object.entries(options.methods)) vm[key] = fn.bind(vm)
   for (const [key, fn] of Object.entries(options.computed)) Object.defineProperty(vm,key,{get:()=>fn.call(vm)})
@@ -264,4 +264,42 @@ test('late list response cannot replace the latest filter or pagination result',
   vm.keyword = 'new'; await vm.loadPage(1)
   oldResolve({data:{records:[],page:'2',size:'20',total:'90',summary:{total:'90'}}}); await old
   assert.equal(vm.total,1); assert.equal(vm.page,1); assert.equal(vm.summary.total,'50'); assert.equal(vm.loading,false)
+})
+
+test('phasePillClass maps activity phases to distinct semantic pill classes', () => {
+  assert.equal(phasePillClass('LIVE'), 'pill-live')
+  assert.equal(phasePillClass('WARMUP'), 'pill-warmup')
+  assert.equal(phasePillClass('SOLDOUT'), 'pill-alert')
+  assert.equal(phasePillClass('OFFLINE'), 'pill-alert')
+  assert.equal(phasePillClass('DRAFT'), 'pill-draft')
+  assert.equal(phasePillClass('ENDED'), 'pill-ended')
+  assert.equal(phasePillClass('CANCELLED'), 'pill-ended')
+})
+
+test('landing page supports cancelling reservation and rechecking pending async claim', async () => {
+  const called = []
+  const storage = new Map()
+  let statusCalls = 0
+  const post = async (path) => {
+    called.push(path)
+    if (path.endsWith('/reservations/cancel')) return { data: {} }
+    return { data: { activityId: '1', planId: '2', action: 'RESERVE', personalReserved: !called.includes('/user/activities/1/reservations/cancel'), startTime: '2026-12-20T10:00:00', serverTime: '2026-12-20T09:00:00' } }
+  }
+  const get = async () => {
+    statusCalls++
+    return { data: { status: 'SUCCESS', voucherId: 'v-1' } }
+  }
+  const vm = await landingHarness(post, storage, get)
+  await vm.load()
+  assert.equal(vm.reserved, true)
+  assert.match(vm.countdownText, /\d{2}:\d{2}:\d{2}/)
+  await vm.cancelReservation()
+  assert.equal(called.includes('/user/activities/1/reservations/cancel'), true)
+  assert.equal(vm.reserved, false)
+  vm.claimRequestId = 'req-123'
+  vm.claimPending = true
+  await vm.recheckClaimResult()
+  assert.equal(statusCalls, 1)
+  assert.equal(vm.claimPending, false)
+  assert.equal(vm.claimRequestId, '')
 })

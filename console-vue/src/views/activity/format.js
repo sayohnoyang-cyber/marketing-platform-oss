@@ -22,6 +22,16 @@ export function phaseText(phase) {
   return phases[phase] || phase || ''
 }
 
+// 统一活动状态语义色类名：进行中绿、预热琥珀、已领完/下线/暂停橙红、草稿浅蓝、终态中性灰
+export function phasePillClass(phase) {
+  if (phase === 'LIVE') return 'pill-live'
+  if (phase === 'WARMUP') return 'pill-warmup'
+  if (['SOLDOUT', 'OFFLINE', 'PAUSED'].includes(phase)) return 'pill-alert'
+  if (phase === 'DRAFT') return 'pill-draft'
+  if (['ENDED', 'CANCELLED', 'TERMINATED'].includes(phase)) return 'pill-ended'
+  return ''
+}
+
 export function displayPhase(item) {
   if (item?.phase === 'LIVE' && item.quantity != null && Number(item.quantity) - Number(item.claimed || 0) <= 0) {
     return 'SOLDOUT'

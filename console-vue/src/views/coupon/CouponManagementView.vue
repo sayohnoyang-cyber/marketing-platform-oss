@@ -8,7 +8,18 @@
       <EmptyState v-if="!coupon.redemptions.length" title="暂无订单记录" />
       <div v-else class="tableoverflow"><table><thead><tr><th>订单号</th><th>订单金额</th><th>优惠</th><th>实付</th><th>状态</th><th>已记录退款</th><th>操作</th></tr></thead><tbody><tr v-for="row in coupon.redemptions" :key="row.id"><td>{{ row.orderNo }}</td><td>{{ money(row.orderAmount) }}</td><td>{{ money(row.discountAmount) }}</td><td>{{ money(paid(row)) }}</td><td>{{ ({ held: '待核销', voided: '已取消', completed: '已核销', refunded: '已退款' })[row.status] || row.status }}</td><td>{{ money(row.refundAmount) }}</td><td><button v-if="row.status === 'held'" class="linkbtn" :disabled="saving" @click="open(row,'complete')">核销</button><button v-if="row.status === 'completed' || (row.status === 'refunded' && row.refundAmount == null && row.orderAmount != null)" class="linkbtn" :disabled="saving" @click="open(row,'refund')">{{ row.status === 'refunded' ? '补录退款' : '记录退款' }}</button></td></tr></tbody></table></div>
     </div>
-    <StudioModal v-if="dialog" :title="dialog === 'complete' ? '确认核销' : '记录整单退款'" :busy="saving" @close="dialog = ''"><form @submit.prevent="submit"><div class="checkrow"><span>订单</span><b>{{ selected.orderNo }}</b></div><div class="checkrow"><span>实付金额</span><b>{{ money(paid(selected)) }}</b></div><label v-if="dialog === 'refund'" class="field">实际退款金额（元）<input v-model="refundAmount" type="number" min="0" :max="paid(selected)" step="0.01" required /></label><p v-if="formError" class="form-alert" role="alert">{{ formError }}</p><div class="actions modal-actions"><button class="btn" type="button" :disabled="saving" @click="dialog = ''">取消</button><button class="btn primary" :disabled="saving">{{ saving ? '保存中…' : '确认' }}</button></div></form></StudioModal>
+    <StudioModal v-if="dialog" :title="dialog === 'complete' ? '确认核销' : '记录整单退款'" :busy="saving" @close="dialog = ''">
+      <form @submit.prevent="submit">
+        <div class="checkrow"><span>订单</span><b>{{ selected.orderNo }}</b></div>
+        <div class="checkrow"><span>实付金额</span><b>{{ money(paid(selected)) }}</b></div>
+        <template v-if="dialog === 'refund'">
+          <small class="field-warn">仅支持整单退券，退款金额须与实付一致（{{ money(paid(selected)) }}）</small>
+          <label class="field">实际退款金额（元）<input v-model="refundAmount" type="number" min="0" :max="paid(selected)" step="0.01" required /></label>
+        </template>
+        <p v-if="formError" class="form-alert" role="alert">{{ formError }}</p>
+        <div class="actions modal-actions"><button class="btn" type="button" :disabled="saving" @click="dialog = ''">取消</button><button class="btn primary" :disabled="saving">{{ saving ? '保存中…' : '确认' }}</button></div>
+      </form>
+    </StudioModal>
   </section>
 </template>
 <script>
@@ -37,7 +48,14 @@ export default {
       catch (error) { this.error = error?.message || '查询失败' }
       finally { this.loading = false }
     },
-    open(row, dialog) { this.selected = row; this.dialog = dialog; this.refundAmount = ''; this.formError = ''; this.notice = '' },
+    open(row, dialog) {
+      this.selected = row
+      this.dialog = dialog
+      // 退款弹窗默认自动回填整单实付金额（orderAmount - discountAmount），降低人工输错风险
+      this.refundAmount = dialog === 'refund' ? (this.paid(row) ?? '') : ''
+      this.formError = ''
+      this.notice = ''
+    },
     async submit() {
       if (this.saving) return
       this.saving = true; this.formError = ''
