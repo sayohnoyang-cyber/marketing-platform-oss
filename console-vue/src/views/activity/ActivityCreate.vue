@@ -12,8 +12,10 @@
       <select v-model="copyFrom" aria-label="选择要复制的活动">
         <option v-for="item in activities" :key="item.id" :value="String(item.id)">{{ item.name }}</option>
       </select>
-      <button class="btn" type="button" :disabled="saving || Boolean(plan)" @click="cloneFrom">应用配置 ↗</button>
+      <button class="btn" type="button" :disabled="saving || cloning || Boolean(plan)" @click="cloneFrom">{{ cloning ? '复制中…' : '应用配置 ↗' }}</button>
     </div>
+    <p v-if="cloneNotice" class="flow-message" role="status">{{ cloneNotice }}</p>
+    <p v-if="cloneError" class="error" role="alert">{{ cloneError }}</p>
     <p v-if="draftNotice" class="flow-message" role="status">{{ draftNotice }}</p>
     <div class="createwrap">
       <fieldset class="create-fields" :disabled="saving || Boolean(plan)">
@@ -21,7 +23,7 @@
           <h2 class="config-heading"><span>1</span>基本信息</h2>
           <div class="info-grid">
             <label class="field">活动名称（必填）
-              <input v-model.trim="form.name" maxlength="36" placeholder="例如：冬日会员礼遇" />
+              <input v-model.trim="form.name" maxlength="128" placeholder="例如：冬日会员礼遇" />
             </label>
             <label class="field">活动类型
               <select v-model="form.type">
@@ -29,6 +31,7 @@
                 <option>会员专享活动</option>
                 <option>新客领取活动</option>
               </select>
+              <small class="field-warn">仅用于活动分类标识，不自动限制新客/会员领取资格</small>
             </label>
             <label class="field">开场时间
               <input v-model="form.startDate" type="datetime-local" />
@@ -54,9 +57,12 @@
               <input v-model.number="form.quantity" aria-label="投放数量" type="number" min="1" :max="selected.inventoryQty" />
             </div>
             <div class="checkrow">
-              <span>每人限领</span>
-              <div class="seg">
-                <button v-for="count in limitChoices" :key="count" type="button" :class="{ active: form.maxClaimsPerUser === count }" @click="form.maxClaimsPerUser = count">{{ count }} 张</button>
+              <span>每人限领（上限 {{ personLimit(selected) }} 张）</span>
+              <div class="actions">
+                <div v-if="limitChoices.length > 1" class="seg">
+                  <button v-for="count in limitChoices" :key="count" type="button" :class="{ active: form.maxClaimsPerUser === count }" @click="form.maxClaimsPerUser = count">{{ count }} 张</button>
+                </div>
+                <input v-model.number="form.maxClaimsPerUser" aria-label="每人限领" type="number" min="1" :max="personLimit(selected)" step="1" />
               </div>
             </div>
           </template>
@@ -111,17 +117,16 @@ import { clockLabel, formatNumber, moneyTimes, ruleAmount, couponFace, couponRul
 export default {
   components: { EmptyState, CouponChoice },
   data() {
-    const today = new Date()
-    const end = new Date(today.getTime() + 7 * 86400000)
-    const day = (date) => {
-      const pad = (value) => String(value).padStart(2, '0')
-      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-    }
+    // 默认开场时间设为未来 2 小时，避免运营刚填完表单就错过开场预热窗口
+    const start = new Date(Date.now() + 2 * 3600000)
+    const end = new Date(start.getTime() + 7 * 86400000)
+    const pad = (value) => String(value).padStart(2, '0')
+    const day = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
     return {
-      activities: [], templates: [], copyFrom: '', customName: '', customCode: '', channelCodes: {}, channelError: '', channelNotice: '', customChannels: [],
+      activities: [], templates: [], copyFrom: '', cloning: false, cloneNotice: '', cloneError: '', customName: '', customCode: '', channelCodes: {}, channelError: '', channelNotice: '', customChannels: [],
       presets: ['公众号', '社群', '短信'], channels: [], loading: true, loadError: '', saving: false, error: '', plan: null, draftNotice: '', draftReady: false, finished: false, initialForm: '', departed: false,
       form: {
-        name: '', type: '优惠券推广活动', startDate: `${day(today)}T${String(today.getHours()).padStart(2,'0')}:${String(today.getMinutes()).padStart(2,'0')}`, endDate: `${day(end)}T23:59`,
+        name: '', type: '优惠券推广活动', startDate: `${day(start)}T${pad(start.getHours())}:${pad(start.getMinutes())}`, endDate: `${day(end)}T23:59`,
         budget: '100000', planId: '', quantity: 100, maxClaimsPerUser: 1
       }
     }
@@ -136,7 +141,7 @@ export default {
     },
     limitChoices() {
       const limit = this.personLimit(this.selected)
-      return [1, 2].filter((count) => count <= limit)
+      return [1, 2, 5].filter((count) => count <= limit)
     },
     maxGive() {
       if (!this.selected) return '¥0'
@@ -272,21 +277,31 @@ export default {
       this.channelError = ''; this.channelNotice = `已移除“${name}”`
     },
     async cloneFrom() {
-      if (!this.copyFrom) return
-      const response = await getActivity(this.copyFrom)
-      const activity = response.data
-      this.form.name = `${String(activity.name).split(' · ')[0]} · 复制`
-      this.form.startDate = String(activity.startTime).slice(0,16)
-      this.form.endDate = String(activity.endTime).slice(0,16)
-      this.form.type = activity.activityType || "优惠券推广活动"
-      if (activity.budgetAmount != null) this.form.budget = String(activity.budgetAmount)
-      this.form.planId = activity.planId ? String(activity.planId) : ''
-      if (activity.quantity) this.form.quantity = activity.quantity
-      if (activity.maxClaimsPerUser) this.form.maxClaimsPerUser = activity.maxClaimsPerUser
-      const names = (activity.channels || []).map((item) => item.name)
-      this.channelCodes = Object.fromEntries((activity.channels || []).map(item => [item.name, item.channelCode]))
-      this.channels = names.filter((name) => this.presets.includes(name))
-      this.customChannels = names.filter((name) => !this.presets.includes(name))
+      if (!this.copyFrom || this.cloning) return
+      this.cloning = true
+      this.cloneNotice = ''
+      this.cloneError = ''
+      try {
+        const response = await getActivity(this.copyFrom)
+        const activity = response.data
+        this.form.name = `${String(activity.name).split(' · ')[0]} · 复制`.slice(0, 128)
+        this.form.startDate = String(activity.startTime || '').slice(0, 16)
+        this.form.endDate = String(activity.endTime || '').slice(0, 16)
+        this.form.type = activity.activityType || '优惠券推广活动'
+        if (activity.budgetAmount != null) this.form.budget = String(activity.budgetAmount)
+        this.form.planId = activity.planId ? String(activity.planId) : ''
+        if (activity.quantity) this.form.quantity = activity.quantity
+        if (activity.maxClaimsPerUser) this.form.maxClaimsPerUser = activity.maxClaimsPerUser
+        const names = (activity.channels || []).map((item) => item.name)
+        this.channelCodes = Object.fromEntries((activity.channels || []).map(item => [item.name, item.channelCode]))
+        this.channels = names.filter((name) => this.presets.includes(name))
+        this.customChannels = names.filter((name) => !this.presets.includes(name))
+        this.cloneNotice = '已复制历史活动配置（已沿用历史时间，请按需调整开场与结束时间）'
+      } catch (error) {
+        this.cloneError = error?.message || '复制活动配置失败，请重试'
+      } finally {
+        this.cloning = false
+      }
     },
     async save(continueConfig) {
       if (this.saving) return
@@ -308,6 +323,10 @@ export default {
       if (!this.plan && this.selected && !this.checks[2].ok) { this.error = '优惠券有效期未覆盖活动时间'; return }
       if (!this.plan && this.selected && !this.checks[3].ok) {
         this.error = '投放数量超过可投放剩余'
+        return
+      }
+      if (!this.plan && this.selected && (!Number.isInteger(Number(this.form.maxClaimsPerUser)) || Number(this.form.maxClaimsPerUser) < 1 || Number(this.form.maxClaimsPerUser) > this.personLimit(this.selected))) {
+        this.error = `每人限领须为 1 至 ${this.personLimit(this.selected)} 之间的整数`
         return
       }
       if (!this.plan && this.selected && !this.checks[4].ok) {

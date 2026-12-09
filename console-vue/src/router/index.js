@@ -11,6 +11,7 @@ const router = createRouter({
     { path: '/a/:id', name: 'activity-landing', component: () => import('@/views/activity/ActivityLanding.vue'), meta: { public: true, title: '活动入口' } },
     {
       path: '/',
+      meta: { requiresMerchant: true },
       component: () => import('@/views/layout/WorkspaceLayout.vue'),
       children: [
         { path: '', redirect: '/overview' },
@@ -49,12 +50,20 @@ const router = createRouter({
   ]
 })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
+  // 有 Token 且本次会话尚未校验过服务端身份时，先拉取 /identity/me 刷新角色与商家归属
+  if (store.state.token && !store.state.profileSynced && to.path !== '/login') {
+    await store.dispatch('syncProfile')
+  }
   if (to.meta.public) {
     return true
   }
   if (!store.state.token) {
     return { path: '/login', query: { return: to.fullPath } }
+  }
+  // 商家管理端路由守卫：非商家账号（无 merchantId）自动重定向至 C 端我的券包
+  if (to.matched.some(record => record.meta?.requiresMerchant) && !store.state.profile?.merchantId) {
+    return { path: '/my-coupons' }
   }
   return true
 })

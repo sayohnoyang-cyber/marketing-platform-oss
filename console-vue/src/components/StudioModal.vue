@@ -1,7 +1,7 @@
 <template>
   <Teleport to="body">
     <div class="modalback" @click.self="close">
-      <section ref="panel" class="studio-modal" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1" @keydown="onKey">
+      <section ref="panel" class="studio-modal" :class="{ 'modal-danger': danger }" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1" @keydown="onKey">
         <header class="modal-header">
           <h2>{{ title }}</h2>
           <button class="modal-close" type="button" aria-label="关闭弹窗" :disabled="busy" @click="close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
@@ -14,7 +14,7 @@
 
 <script>
 export default {
-  props: { title: { type: String, required: true }, busy: Boolean },
+  props: { title: { type: String, required: true }, busy: Boolean, danger: Boolean },
   emits: ['close'],
   mounted() {
     this.previousFocus = document.activeElement

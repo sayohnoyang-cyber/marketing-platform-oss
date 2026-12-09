@@ -8,7 +8,19 @@
     </div>
     <StudioModal v-if="editing" title="活动信息与领取时间" :busy="saving" @close="cancelEdit">
       
-      <form class="config-form-grid" @submit.prevent="save"><label class="field">活动名称<input v-model.trim="form.name" required maxlength="128" /></label><label class="field">活动类型<select v-model="form.activityType"><option>优惠券推广活动</option><option>会员专享活动</option><option>新客领取活动</option></select></label><label class="field">预算上限（元）<input v-model="form.budgetAmount" type="number" min="0" max="9999999999.99" step="0.01" required /></label><label class="field">领取开始<input v-model="form.startTime" type="datetime-local" required :disabled="startLocked" /></label><label class="field">领取结束<input v-model="form.endTime" type="datetime-local" required /></label><p v-if="startLocked" class="note">开场后开始时间已锁定，结束时间只能延长，并且不能晚于券的使用有效期。</p><p v-if="failed" class="form-alert" role="alert">{{ message }}</p><div class="actions modal-actions"><button class="btn" type="button" :disabled="saving" @click="cancelEdit">取消</button><button class="btn primary" :disabled="saving || !dirty">{{ saving ? '保存中…' : '保存' }}</button></div></form>
+      <form class="config-form-grid" @submit.prevent="save">
+        <label class="field">活动名称<input v-model.trim="form.name" required maxlength="128" /></label>
+        <label class="field">活动类型
+          <select v-model="form.activityType"><option>优惠券推广活动</option><option>会员专享活动</option><option>新客领取活动</option></select>
+          <small class="field-warn">仅用于活动分类标识，不自动限制新客/会员领取资格</small>
+        </label>
+        <label class="field">预算上限（元）<input v-model="form.budgetAmount" type="number" min="0" max="9999999999.99" step="0.01" required /></label>
+        <label class="field">领取开始<input v-model="form.startTime" type="datetime-local" required :disabled="startLocked" /></label>
+        <label class="field">领取结束<input v-model="form.endTime" type="datetime-local" required /></label>
+        <p v-if="startLocked" class="note">开场后开始时间已锁定，结束时间只能延长，并且不能晚于券的使用有效期。</p>
+        <p v-if="failed" class="form-alert" role="alert">{{ message }}</p>
+        <div class="actions modal-actions"><button class="btn" type="button" :disabled="saving" @click="cancelEdit">取消</button><button class="btn primary" :disabled="saving || !dirty">{{ saving ? '保存中…' : '保存' }}</button></div>
+      </form>
     </StudioModal>
   </div>
 </template>

@@ -11,8 +11,8 @@
         <div class="actions">
           <router-link class="btn" :to="`/activities/${activity.id}/info?edit=time`">领取时间</router-link>
           <button v-if="canPublish" class="btn primary" type="button" :disabled="acting" @click="openPublish">{{ activity.publishStatus === 'DRAFT' ? '发布活动' : '重新发布' }}</button>
-          <button v-if="canOffline" class="btn" type="button" :disabled="acting" @click="dialog = 'offline'">下线活动</button>
-          <button v-if="canTerminate" class="btn" type="button" :disabled="acting" @click="dialog = 'terminate'">终止活动</button>
+          <button v-if="canOffline" class="btn" type="button" :disabled="acting" @click="openDialog('offline')">下线活动</button>
+          <button v-if="canTerminate" class="btn danger" type="button" :disabled="acting" @click="openDialog('terminate')">终止活动</button>
         </div>
       </div>
         <div class="card flow-summary">
@@ -47,7 +47,7 @@
         <router-link v-if="nextStep" class="btn primary" :to="`/activities/${activity.id}/${nextStep.path}`">下一步：{{ nextStep.label }} →</router-link>
         <router-link v-else class="btn" to="/activities">返回活动列表 →</router-link>
       </nav>
-      <StudioModal v-if="dialog" :title="dialogTitle" :busy="acting" @close="dialog = ''">
+      <StudioModal v-if="dialog" :title="dialogTitle" :busy="acting" :danger="dialog === 'terminate'" @close="closeDialog">
         <template v-if="dialog === 'publish'">
           <p class="muted">{{ activity.name }}</p>
           <div class="flow-message">
@@ -58,12 +58,22 @@
             <div class="checkrow"><span>预算上限</span><b>¥{{ activity.budgetAmount || '—' }}</b></div>
           </div>
           <p v-if="checking" class="muted">正在检查发布条件…</p>
-          <div v-for="item in checks" :key="item.code" class="checkrow"><span>{{ item.passed ? '✓' : '○' }} {{ item.reason || item.code }}</span><router-link v-if="!item.passed && item.fix" class="linkbtn" :to="`/activities/${activity.id}/${item.fix}`" @click="dialog = ''">去完善</router-link><b v-else>{{ item.passed ? '通过' : item.blocking === false ? '提示' : '未通过' }}</b></div>
-          
+          <div v-for="item in checks" :key="item.code" class="checkrow"><span>{{ item.passed ? '✓' : '○' }} {{ item.reason || item.code }}</span><router-link v-if="!item.passed && item.fix" class="linkbtn" :to="`/activities/${activity.id}/${item.fix}`" @click="closeDialog">去完善</router-link><b v-else>{{ item.passed ? '通过' : item.blocking === false ? '提示' : '未通过' }}</b></div>
         </template>
-        <p v-else class="note">{{ dialog === 'offline' ? '下线后停止预约和领取，保留本场投放。结束前可重新发布，已领取的券不受影响。' : '终止后不能恢复，未领取数量会退回券模板。已领取的券仍按券规则使用。' }}</p>
+        <template v-else-if="dialog === 'terminate'">
+          <div class="danger-box">
+            <strong>不可逆操作警示：</strong>终止后活动无法恢复，未领取的投放数量将退回券模板，已领取的券仍按原规则生效。
+          </div>
+          <label class="field">请输入「确认终止」以继续
+            <input v-model.trim="terminateConfirmText" placeholder="请输入：确认终止" autocomplete="off" />
+          </label>
+        </template>
+        <p v-else class="note">下线后停止预约和领取，保留本场投放。结束前可重新发布，已领取的券不受影响。</p>
         <p v-if="dialogError" class="form-alert" role="alert">{{ dialogError }}</p>
-        <div class="actions modal-actions"><button class="btn" :disabled="acting" @click="dialog = ''">返回</button><button class="btn primary" :disabled="acting || (dialog === 'publish' && !publishReady)" @click="confirmAction">{{ acting ? '处理中…' : dialog === 'publish' ? '确认发布' : dialog === 'offline' ? '确认下线' : '确认终止' }}</button></div>
+        <div class="actions modal-actions">
+          <button class="btn" type="button" :disabled="acting" @click="closeDialog">返回</button>
+          <button class="btn" :class="dialog === 'terminate' ? 'danger' : 'primary'" type="button" :disabled="acting || (dialog === 'publish' && !publishReady) || (dialog === 'terminate' && !terminateConfirmed)" @click="confirmAction">{{ acting ? '处理中…' : dialog === 'publish' ? '确认发布' : dialog === 'offline' ? '确认下线' : '确认终止' }}</button>
+        </div>
       </StudioModal>
     </template>
   </section>
@@ -78,13 +88,15 @@ import StudioModal from '@/components/StudioModal.vue'
 export default {
   components: { StudioModal },
   data() {
-    return { forecastInfo: null, preparationInfo: null, dialog: '', checks: [], checking: false, dialogError: '', notice: '', activity: null, channels: [], mainLink: {}, loading: false, acting: false, error: '', actionError: '', requestToken: 0 }
+    return { forecastInfo: null, preparationInfo: null, dialog: '', terminateConfirmText: '', checks: [], checking: false, dialogError: '', notice: '', activity: null, channels: [], mainLink: {}, loading: false, acting: false, error: '', actionError: '', requestToken: 0 }
   },
   computed: {
     currentStepIndex() { return this.steps.findIndex(step => this.$route.path.endsWith(`/${step.path}`)) },
     previousStep() { return this.steps[this.currentStepIndex - 1] },
     nextStep() { return this.steps[this.currentStepIndex + 1] },
-    dialogTitle() { return { publish: '发布前确认', offline: '下线这场活动？', terminate: '终止这场活动？' }[this.dialog] },
+    dialogTitle() { return { publish: '发布前确认', offline: '下线这场活动？', terminate: '高危操作：终止这场活动？' }[this.dialog] },
+    // 终止活动须完整输入「确认终止」才允许提交，防止与下线活动误触
+    terminateConfirmed() { return this.terminateConfirmText === '确认终止' },
     publishReady() { return !this.checking && this.checks.length > 0 && this.checks.every(item => item.blocking === false || item.passed) },
     channelCount() {
       return this.channels.filter((item) => item.status === 1).length
@@ -129,8 +141,18 @@ export default {
       }
     },
     applySnapshot(row) { if (row && String(row.id) === String(this.activity?.id)) { this.activity = { ...this.activity, ...row }; if (row.mainEnabled != null) this.mainLink = { ...this.mainLink, enabled: row.mainEnabled } } },
+    openDialog(type) {
+      this.dialog = type
+      this.dialogError = ''
+      this.terminateConfirmText = ''
+    },
+    closeDialog() {
+      this.dialog = ''
+      this.dialogError = ''
+      this.terminateConfirmText = ''
+    },
     async openPublish() {
-      this.dialog = 'publish'; this.dialogError = ''; this.checks = []; this.checking = true
+      this.dialog = 'publish'; this.dialogError = ''; this.terminateConfirmText = ''; this.checks = []; this.checking = true
       try { const response = await activityChecks(this.activity.id); this.checks = response.data || [] }
       catch (error) { this.dialogError = error?.message || '发布检查失败' }
       finally { this.checking = false }
@@ -139,9 +161,10 @@ export default {
       this.dialogError = ''
       const action = this.dialog
       if (action === 'publish' && !this.publishReady) return
+      if (action === 'terminate' && !this.terminateConfirmed) return
       await this[action]()
       if (this.actionError) this.dialogError = this.actionError
-      else { this.dialog = ''; this.notice = { publish: '活动已发布', offline: '活动已下线，投放已保留', terminate: '活动已终止' }[action] }
+      else { this.closeDialog(); this.notice = { publish: '活动已发布', offline: '活动已下线，投放已保留', terminate: '活动已终止' }[action] }
     },
     phaseText, displayPhase, formatNumber, leftOf, clockLabel,
     async load() {

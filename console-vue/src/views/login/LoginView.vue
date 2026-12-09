@@ -52,31 +52,31 @@
     <section class="entry" aria-label="账号入口">
       <canvas ref="dots2" class="dots2" aria-hidden="true"></canvas>
       <div ref="card" :key="mode" class="form-card rise" style="--delay: .2s">
-        <h2>{{ mode === 'login' ? '登录' : '创建工作空间' }}</h2>
-        <p class="sub">{{ mode === 'login' ? '欢迎回来，继续今天的活动安排。' : '几步完成设置，开始筹备第一场活动。' }}</p>
+        <h2>{{ formHeading }}</h2>
+        <p class="sub">{{ formSubtitle }}</p>
 
         <p v-if="error" class="notice error" role="alert"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>{{ error }}</p>
         <p v-else-if="expired && mode === 'login'" class="notice info" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>登录已过期，请重新登录。</p>
 
         <form @submit.prevent="submit">
           <label class="field"><span>用户名</span>
-            <span class="shell"><input v-model.trim="form.username" autocomplete="username" placeholder="请输入用户名" required minlength="4" maxlength="32" @focus="focusRipple" @input="typeRipple" /></span>
+            <span class="shell"><input v-model.trim="form.username" autocomplete="username" :placeholder="mode === 'register' ? '4-32 位字母、数字或下划线' : '请输入用户名'" required minlength="4" maxlength="32" @focus="focusRipple" @input="typeRipple" /></span>
           </label>
           <label class="field"><span>密码</span>
             <span class="shell pwd">
-              <input v-model="form.password" :type="showPassword ? 'text' : 'password'" :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" placeholder="请输入密码" required :minlength="mode === 'register' ? 8 : 1" maxlength="72" @focus="focusRipple" @input="typeRipple" />
+              <input v-model="form.password" :type="showPassword ? 'text' : 'password'" :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" :placeholder="mode === 'register' ? '请输入至少 8 位密码' : '请输入密码'" required :minlength="mode === 'register' ? 8 : 1" maxlength="72" @focus="focusRipple" @input="typeRipple" />
               <button class="eye" type="button" :aria-label="showPassword ? '隐藏密码' : '显示密码'" :aria-pressed="showPassword" @click="showPassword = !showPassword"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path v-if="showPassword" d="m3 3 18 18"/></svg></button>
             </span>
           </label>
           <label v-if="mode === 'login'" class="remember"><input v-model="remember" type="checkbox" />记住账号</label>
           <button class="submit" :disabled="loading" type="submit">
             <span v-if="loading" class="spinner"></span>
-            {{ loading ? (mode === 'login' ? '正在登录…' : '正在创建…') : (mode === 'login' ? '登录' : '创建工作空间') }}
+            {{ submitLabel }}
           </button>
         </form>
         <div class="switch">
           <span>{{ mode === 'login' ? '还没有账号？' : '已有账号？' }}</span>
-          <button type="button" :disabled="loading" @click="toggle">{{ mode === 'login' ? '创建账号' : '返回登录' }}</button>
+          <button type="button" :disabled="loading" @click="toggle">{{ mode === 'login' ? (isConsumerReturn ? '注册领券账号' : '创建账号') : '返回登录' }}</button>
         </div>
       </div>
     </section>
@@ -116,6 +116,28 @@ export default {
     expired() {
       return this.$route.query.expired === '1'
     },
+    // 当回跳目标是公开活动领券页（/a/...）时，切换为 C 端消费者心智文案，避免向顾客展示“创建工作空间”
+    isConsumerReturn() {
+      return safeReturn(this.$route.query.return).startsWith('/a/')
+    },
+    formHeading() {
+      if (this.mode === 'login') return '登录'
+      return this.isConsumerReturn ? '注册领券账号' : '创建工作空间'
+    },
+    formSubtitle() {
+      if (this.mode === 'login') {
+        return this.isConsumerReturn ? '登录后将自动返回活动页，立即领取优惠。' : '欢迎回来，继续今天的活动安排。'
+      }
+      return this.isConsumerReturn ? '快速注册，立即领取本场优惠。' : '几步完成设置，开始筹备第一场活动。'
+    },
+    submitLabel() {
+      if (this.loading) {
+        if (this.mode === 'login') return '正在登录…'
+        return this.isConsumerReturn ? '正在注册…' : '正在创建…'
+      }
+      if (this.mode === 'login') return '登录'
+      return this.isConsumerReturn ? '注册并继续领券' : '创建工作空间'
+    },
     countdown() {
       const s = this.demo.left
       return [s / 3600 | 0, s % 3600 / 60 | 0, s % 60].map(n => String(n).padStart(2, '0')).join(':')
@@ -149,6 +171,7 @@ export default {
     cancelAnimationFrame(this.frame)
     cancelAnimationFrame(this.countFrame)
     clearTimeout(this.progressTimer)
+    clearTimeout(this.rippleTimer)
     clearInterval(this.tickTimer)
     clearInterval(this.liveTimer)
     window.removeEventListener('pointermove', this.onPointer)
@@ -170,11 +193,15 @@ export default {
       this.error = ''
     },
     async submit() {
+      if (this.mode === 'register' && !/^[A-Za-z0-9_]{4,32}$/.test(this.form.username)) {
+        this.error = '用户名需为 4–32 位字母、数字或下划线'
+        return
+      }
       this.submitRipple()
       this.loading = true
       this.error = ''
       try {
-        const response = this.mode === 'login' ? await login(this.form) : await register({ ...this.form, registerType: safeReturn(this.$route.query.return)?.startsWith('/a/') ? 'USER' : 'WORKSPACE' })
+        const response = this.mode === 'login' ? await login(this.form) : await register({ ...this.form, registerType: this.isConsumerReturn ? 'USER' : 'WORKSPACE' })
         if (this.mode === 'login' && this.remember) {
           localStorage.setItem(USERNAME_KEY, this.form.username)
         } else if (this.mode === 'login') {
@@ -183,15 +210,16 @@ export default {
         this.$store.commit('setSession', { token: response.data.token, profile: response.data })
         const back = safeReturn(this.$route.query.return)
         const merchant = response.data.merchantId
+        // 优先回跳合法的非 /login 原路径，修复商家会话过期重登后丢失上下文强制跳转 /overview 的问题
         if (back && back.startsWith('/a/')) {
           this.$router.push(back)
         } else if (merchant) {
-          this.$router.push('/overview')
+          this.$router.push(back || '/overview')
         } else {
           this.$router.push(back || '/my-coupons')
         }
       } catch (error) {
-        this.error = error?.message || '登录失败，请检查账号后重试'
+        this.error = error?.message || (this.mode === 'register' ? '注册失败，请检查输入信息后重试' : '登录失败，请检查账号后重试')
       } finally {
         this.loading = false
       }
@@ -308,7 +336,9 @@ export default {
     submitRipple() {
       const [x, y] = this.cardAnchor()
       this.burst(x, y, 1, 1600)
-      setTimeout(() => {
+      clearTimeout(this.rippleTimer)
+      // 保存定时器句柄以便组件卸载时清理，避免快速登录跳转后触发悬空回调
+      this.rippleTimer = setTimeout(() => {
         this.burst(this.cx, this.cy, 1, 1600)
         if (this.$refs.seal) this.pulseSeal()
       }, 500)

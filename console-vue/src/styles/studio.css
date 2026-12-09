@@ -88,8 +88,15 @@ h1 { font-size: 34px; line-height: 1.2; letter-spacing: -0.01em; font-weight: 50
 .btn:hover { background: #f5f4ee; }
 .btn.primary { background: var(--clay); border-color: var(--clay); color: #fff; }
 .btn.primary:hover { background: var(--clayd); }
+.btn.danger { background: #b43b2a; border-color: #b43b2a; color: #fff; }
+.btn.danger:hover:not(:disabled) { background: #962f21; border-color: #962f21; }
+.btn.danger-outline { background: #fff; border-color: #dfada5; color: #b43b2a; }
+.btn.danger-outline:hover:not(:disabled) { background: #fdf1ef; border-color: #b43b2a; }
 .btn.ghost { background: transparent; border-color: #ffffff40; color: #faf9f5; }
 .btn.ghost:hover { background: #ffffff14; }
+.field-warn { display: block; margin-top: 6px; padding: 6px 10px; border-radius: 8px; background: #fdf5e6; border: 1px solid #efd8a8; color: #8c5a12; font-size: 12px; line-height: 1.5; }
+.modal-danger .modal-header h2 { color: #b43b2a; }
+.danger-box { margin: 12px 0; padding: 12px 14px; border-radius: 10px; background: #fdf1ef; border: 1px solid #eec9c2; color: #8f2d1f; font-size: 13px; line-height: 1.6; }
 .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 1px 2px #1414130a; }
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 22px; }
 .stat { padding: 22px 24px; }
