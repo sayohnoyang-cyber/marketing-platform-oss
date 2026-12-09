@@ -1,6 +1,9 @@
-# Example production deploy workflow. It does not hard-code a server address.
-# Configure GitHub Actions secrets: DEPLOY_HOST, DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS.
-# Change the SSH User (currently "root") to a dedicated deploy account if you can.
+# 生产部署示例工作流，不硬编码服务器地址。
+# 请在 GitHub Actions Secrets 中配置：DEPLOY_HOST、DEPLOY_SSH_KEY、DEPLOY_KNOWN_HOSTS。
+# 安全加固建议（生产强烈建议启用）：
+# 1. 强烈建议为线上域名配置 HTTPS（Nginx/网关终止 TLS），并将下方 VITE_PUBLIC_SHORTLINK_ORIGIN 与健康检查协议改为 https://；
+#    否则在非 HTTPS 环境下，浏览器非安全上下文会禁用 crypto.randomUUID() / navigator.clipboard，且登录态存在明文传输风险。
+# 2. 强烈建议将下方 SSH 登录账号由 root 更换为最小权限的专用非 root 部署账号（如 deploy，仅授予发布目录与 docker 组权限）。
 name: Deploy
 
 on:
@@ -28,11 +31,11 @@ jobs:
           java-version: '17'
           cache: maven
 
-      # 测试依赖 MySQL/Redis 容器，这里只打包；测试请在本地或单独的 CI 里跑
-      - name: Build backend jar
+      # 强制执行后端单元测试（H2 内存库套件）后再打包，严禁使用 -DskipTests 绕过质量门禁
+      - name: Test and build backend jar
         run: |
           chmod +x mvnw
-          ./mvnw -B -ntp -DskipTests package
+          ./mvnw -B -ntp package
           ls -lh marketing-app/target/*.jar
 
       - uses: actions/setup-node@v4
@@ -41,12 +44,15 @@ jobs:
           cache: npm
           cache-dependency-path: console-vue/package-lock.json
 
-      - name: Build frontend
+      # 安装依赖后先执行前端模型与链接单元测试，通过后再执行生产构建验证
+      - name: Test and build frontend
         working-directory: console-vue
         env:
+          # 生产建议启用 HTTPS 后将此处改为 https://${{ secrets.DEPLOY_HOST }}
           VITE_PUBLIC_SHORTLINK_ORIGIN: http://${{ secrets.DEPLOY_HOST }}
         run: |
           npm ci
+          node --test tests/*.test.mjs
           npm run build
 
       - name: Assemble release bundle
@@ -66,6 +72,7 @@ jobs:
           printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          # 生产环境强烈建议将 User root 改为专用非 root 部署账号（如 deploy），避免密钥泄露导致整机 root 风险
           cat > ~/.ssh/config <<CFG
           Host deploy-target
             HostName ${{ secrets.DEPLOY_HOST }}
@@ -91,6 +98,7 @@ jobs:
       - name: Health check
         run: |
           host=${{ secrets.DEPLOY_HOST }}
+          # 生产启用 HTTPS 后请同步将下方探针协议升级为 https://
           for i in $(seq 1 12); do
             page=$(curl -fsS --max-time 10 "http://$host/" || true)
             api=$(curl -fsS --max-time 10 "http://$host/api/health" || true)

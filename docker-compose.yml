@@ -11,30 +11,67 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
       - --default-authentication-plugin=mysql_native_password
+    # 按数字编号字典序（01~15）全量挂载 V001~V015 迁移脚本，保证首次启动严格按版本顺序建表、重构与建索引
     volumes:
       - marketing-mysql:/var/lib/mysql
-      - ./marketing-app/src/main/resources/db/V001__init.sql:/docker-entrypoint-initdb.d/V001__init.sql:ro
-      - ./marketing-app/src/main/resources/db/V002__claim_outbox_task.sql:/docker-entrypoint-initdb.d/V002__claim_outbox_task.sql:ro
-      - ./marketing-app/src/main/resources/db/V003__claim_lease.sql:/docker-entrypoint-initdb.d/V003__claim_lease.sql:ro
-      - ./marketing-app/src/main/resources/db/V004__campaign.sql:/docker-entrypoint-initdb.d/V004__campaign.sql:ro
-      - ./marketing-app/src/main/resources/db/V005__allocation_main_link.sql:/docker-entrypoint-initdb.d/V005__allocation_main_link.sql:ro
-      - ./marketing-app/src/main/resources/db/V006__campaign_operations.sql:/docker-entrypoint-initdb.d/V006__campaign_operations.sql:ro
-      - ./marketing-app/src/main/resources/db/V007__link_name.sql:/docker-entrypoint-initdb.d/V007__link_name.sql:ro
-      - ./marketing-app/src/main/resources/db/V008__simple_workspace_activity.sql:/docker-entrypoint-initdb.d/V008__simple_workspace_activity.sql:ro
-      - ./marketing-app/src/main/resources/db/V009__refund_amount_attendance.sql:/docker-entrypoint-initdb.d/V009__refund_amount_attendance.sql:ro
-      - ./marketing-app/src/main/resources/db/V010__external_link_activity.sql:/docker-entrypoint-initdb.d/V010__external_link_activity.sql:ro
+      - ./marketing-app/src/main/resources/db/V001__init.sql:/docker-entrypoint-initdb.d/01-V001__init.sql:ro
+      - ./marketing-app/src/main/resources/db/V002__claim_outbox_task.sql:/docker-entrypoint-initdb.d/02-V002__claim_outbox_task.sql:ro
+      - ./marketing-app/src/main/resources/db/V003__claim_lease.sql:/docker-entrypoint-initdb.d/03-V003__claim_lease.sql:ro
+      - ./marketing-app/src/main/resources/db/V004__campaign.sql:/docker-entrypoint-initdb.d/04-V004__campaign.sql:ro
+      - ./marketing-app/src/main/resources/db/V005__allocation_main_link.sql:/docker-entrypoint-initdb.d/05-V005__allocation_main_link.sql:ro
+      - ./marketing-app/src/main/resources/db/V006__campaign_operations.sql:/docker-entrypoint-initdb.d/06-V006__campaign_operations.sql:ro
+      - ./marketing-app/src/main/resources/db/V007__link_name.sql:/docker-entrypoint-initdb.d/07-V007__link_name.sql:ro
+      - ./marketing-app/src/main/resources/db/V008__simple_workspace_activity.sql:/docker-entrypoint-initdb.d/08-V008__simple_workspace_activity.sql:ro
+      - ./marketing-app/src/main/resources/db/V009__refund_amount_attendance.sql:/docker-entrypoint-initdb.d/09-V009__refund_amount_attendance.sql:ro
+      - ./marketing-app/src/main/resources/db/V010__external_link_activity.sql:/docker-entrypoint-initdb.d/10-V010__external_link_activity.sql:ro
+      - ./marketing-app/src/main/resources/db/V011__campaign_create_request.sql:/docker-entrypoint-initdb.d/11-V011__campaign_create_request.sql:ro
+      - ./marketing-app/src/main/resources/db/V012__offer_domain_rename.sql:/docker-entrypoint-initdb.d/12-V012__offer_domain_rename.sql:ro
+      - ./marketing-app/src/main/resources/db/V013__offer_enum_and_policy_keys.sql:/docker-entrypoint-initdb.d/13-V013__offer_enum_and_policy_keys.sql:ro
+      - ./marketing-app/src/main/resources/db/V014__rename_inventory_claim_limit.sql:/docker-entrypoint-initdb.d/14-V014__rename_inventory_claim_limit.sql:ro
+      - ./marketing-app/src/main/resources/db/V015__add_missing_indexes.sql:/docker-entrypoint-initdb.d/15-V015__add_missing_indexes.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   redis:
     image: redis:7.2
     ports:
       - "${REDIS_PORT:-6379}:6379"
+    # 开启 AOF 持久化，降低库存与限领计数在重启后丢失的风险；生产环境建议补充 --requirepass 与 noeviction 策略
     command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
   rocketmq-namesrv:
     image: apache/rocketmq:5.1.4
+    environment:
+      JAVA_OPT_EXT: "-Xms128m -Xmx256m -Xmn64m"
     ports:
       - "${ROCKETMQ_NAMESRV_PORT:-9876}:9876"
     command: sh mqnamesrv
 
+  # 补齐 RocketMQ Broker 服务，避免仅启动 NameServer 导致开启 MQ 时无法注册路由与收发消息
+  rocketmq-broker:
+    image: apache/rocketmq:5.1.4
+    depends_on:
+      - rocketmq-namesrv
+    environment:
+      NAMESRV_ADDR: rocketmq-namesrv:9876
+      JAVA_OPT_EXT: "-Xms256m -Xmx512m -Xmn128m"
+    ports:
+      - "${ROCKETMQ_BROKER_PORT:-10911}:10911"
+      - "${ROCKETMQ_BROKER_HA_PORT:-10909}:10909"
+      - "${ROCKETMQ_BROKER_FAST_PORT:-10912}:10912"
+    volumes:
+      - ./deploy/rocketmq/broker.conf:/home/rocketmq/rocketmq-5.1.4/conf/broker.conf:ro
+      - marketing-rocketmq-store:/home/rocketmq/store
+    command: sh mqbroker -c /home/rocketmq/rocketmq-5.1.4/conf/broker.conf
+
 volumes:
   marketing-mysql:
+  marketing-rocketmq-store:
