@@ -78,6 +78,7 @@ import QRCode from 'qrcode'
 import StudioModal from '@/components/StudioModal.vue'
 import ActivityEntries from '../ActivityEntries.vue'
 import { copyText } from '@/lib/clipboard'
+import { requestId } from '@/lib/requestId.mjs'
 import { activityReport, addChannel, openMainLink, setChannelEnabled, setMainEnabled } from '@/api/campaign'
 
 export default {
@@ -186,11 +187,12 @@ export default {
       this.saving = true
       this.failed = false
       this.message = ''
-      if (this.pendingName !== `${this.channelName}|${this.channelCode}` || !this.pendingKey) {
-        this.pendingName = `${this.channelName}|${this.channelCode}`
-        this.pendingKey = crypto.randomUUID()
-      }
       try {
+        // 使用降级兼容封装的 requestId()，并放入 try 块避免非 HTTPS 环境下抛错导致按钮锁死
+        if (this.pendingName !== `${this.channelName}|${this.channelCode}` || !this.pendingKey) {
+          this.pendingName = `${this.channelName}|${this.channelCode}`
+          this.pendingKey = requestId()
+        }
         await addChannel(this.activity.id, { name: this.channelName, channelCode: this.channelCode || null, idempotencyKey: this.pendingKey })
         this.channelName = ''
         this.channelCode = ''

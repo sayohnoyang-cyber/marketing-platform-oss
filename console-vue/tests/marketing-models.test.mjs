@@ -1,9 +1,15 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { webcrypto } from 'node:crypto'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { parse, compileTemplate } from '@vue/compiler-sfc'
+
+// 兼容 Node 18 LTS（globalThis.crypto 默认未注入），保证跨 Node 版本单测一致通过
+if (!globalThis.crypto) {
+  globalThis.crypto = webcrypto
+}
 
 async function source(name) {
   const text = await readFile(new URL(`../src/views/activity/${name}.js`, import.meta.url), 'utf8')

@@ -1,5 +1,29 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import store from '@/store'
+import { me } from '@/api/identity'
+
+// 首次进入或刷新页面时单飞同步一次服务端身份，避免长期盲信 localStorage 过期角色缓存
+let profileSyncPromise = null
+
+async function ensureProfileSynced() {
+  if (!store.state.token || store.state.profileSynced) {
+    return store.state.profile
+  }
+  if (!profileSyncPromise) {
+    profileSyncPromise = me()
+      .then((response) => {
+        if (response?.data) {
+          store.commit('setProfile', response.data)
+        }
+        return store.state.profile
+      })
+      .catch(() => store.state.profile)
+      .finally(() => {
+        profileSyncPromise = null
+      })
+  }
+  return profileSyncPromise
+}
 
 const router = createRouter({
   history: createWebHistory(),
@@ -49,23 +73,33 @@ const router = createRouter({
         { path: 'links', name: 'links', meta: { title: '短链管理' }, component: () => import('@/views/link/LinkView.vue') },
         { path: 'account', name: 'account', meta: { title: '账号' }, component: () => import('@/views/account/AccountView.vue') }
       ]
-    }
+    },
+    // 404 兜底路由，防止访问未知路径白屏
+    { path: '/:pathMatch(.*)*', name: 'not-found', meta: { public: true, title: '页面未找到' }, component: () => import('@/views/error/NotFoundView.vue') }
   ]
 })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   if (to.meta.public) {
     return true
   }
   if (!store.state.token) {
     return { path: '/login', query: { return: to.fullPath } }
   }
+  const profile = await ensureProfileSynced()
+  if (!store.state.token) {
+    return { path: '/login', query: { expired: '1', return: to.fullPath } }
+  }
   // 普通领券用户不允许进入商家工作台路由，自动引导至个人券包
-  const profile = store.state.profile
   if (profile && !profile.merchantId && to.name !== 'my-coupons') {
     return { path: '/my-coupons' }
   }
   return true
+})
+
+router.afterEach((to) => {
+  const title = to.meta?.title
+  document.title = title ? `${title} · 序` : '序 · 营销工作台'
 })
 
 export default router

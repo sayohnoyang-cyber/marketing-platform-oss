@@ -41,6 +41,7 @@ import CouponChoice from '@/components/CouponChoice.vue'
 import { saveOffer } from '@/api/campaign'
 import { listAllTemplates } from '@/api/coupon'
 import StudioModal from '@/components/StudioModal.vue'
+import { requestId } from '@/lib/requestId.mjs'
 import { clockLabel, formatNumber, leftOf, couponFace, couponRuleText, moneyTimes, ruleAmount } from '../format'
 
 export default {
@@ -179,7 +180,8 @@ export default {
       const signature = this.signature()
       if (this.pendingSignature !== signature || !this.pendingKey) {
         this.pendingSignature = signature
-        this.pendingKey = crypto.randomUUID()
+        // 使用降级兼容的 requestId()，避免局域网/HTTP 环境下 crypto.randomUUID 不存在
+        this.pendingKey = requestId()
       }
       return this.pendingKey
     },

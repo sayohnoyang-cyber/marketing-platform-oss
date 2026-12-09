@@ -177,7 +177,8 @@ export default {
         if (token !== this.requestToken) return
         const data = response.data
         this.rows = linkRows(data.records || [])
-        this.page = Number(data.page); this.total = Number(data.total); this.pageSize = Number(data.size)
+        this.page = Number(data.page); this.total = Number(data.total)
+        // 不将响应 data.size 反向覆盖被 filterSignature 监听的 pageSize，避免后端上限收窄时触发死循环请求
         this.summary = data.summary; this.statsDefinition = data.definition || ''
       } catch (error) {
         if (token === this.requestToken) { this.rows = []; this.total = 0; this.error = error?.message || '短链读取失败' }

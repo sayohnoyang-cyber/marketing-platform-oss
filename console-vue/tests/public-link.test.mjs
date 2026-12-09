@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { publicShortUrl, normalizePublicLinks, webLinkHref } from '../src/lib/publicLink.mjs'
+import { linkRows } from '../src/views/link/linkRows.mjs'
 
 test('local links become complete shareable URLs while retaining code and channel', () => {
   assert.equal(publicShortUrl('127.0.0.1:9100/s/abc123?c=wx', 'http://10.20.222.31:9100'), 'http://10.20.222.31:9100/s/abc123?c=wx')
@@ -26,4 +27,27 @@ test('clickable links retain the complete destination and reject non-web schemes
   for (const value of ['', undefined, '未生成', 'javascript:alert(1)', 'data:text/html,test', 'file:///tmp/example', '//example.com']) {
     assert.equal(webLinkHref(value), '')
   }
+})
+
+test('normalizePublicLinks skips non-plain objects such as Blob, ArrayBuffer and Date', () => {
+  const blob = new Blob(['hello'], { type: 'text/plain' })
+  const buffer = new ArrayBuffer(8)
+  const date = new Date('2026-12-09T10:00:00Z')
+  assert.equal(normalizePublicLinks(blob, 'http://10.20.222.31:9100'), blob)
+  assert.equal(normalizePublicLinks(buffer, 'http://10.20.222.31:9100'), buffer)
+  assert.equal(normalizePublicLinks(date, 'http://10.20.222.31:9100'), date)
+})
+
+test('linkRows safely degrades malformed channel URLs without crashing', () => {
+  const rows = linkRows([{
+    entryKey: 'bad-1',
+    kind: 'CHANNEL',
+    source: 'wx',
+    name: '微信渠道',
+    fullShortUrl: 'not-a-valid-url',
+    onFlag: true,
+    effectiveFlag: true
+  }])
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].url, 'not-a-valid-url?c=wx')
 })

@@ -15,9 +15,16 @@ export function publicShortUrl(value, publicOrigin = '') {
   } catch { return value }
 }
 
+function isPlainObject(value) {
+  if (!value || typeof value !== 'object') return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
 export function normalizePublicLinks(value, publicOrigin) {
   if (Array.isArray(value)) return value.map(item => normalizePublicLinks(item, publicOrigin))
-  if (!value || typeof value !== 'object') return value
+  // 仅遍历纯 JSON 对象，跳过 Blob/ArrayBuffer/Date 等特殊实例防止二进制下载响应被破坏
+  if (!isPlainObject(value)) return value
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
     key === 'fullShortUrl' && typeof item === 'string' ? publicShortUrl(item, publicOrigin) : normalizePublicLinks(item, publicOrigin)
   ]))
