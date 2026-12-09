@@ -75,6 +75,10 @@ public class MarketingProperties {
         private int maxRetries = 8;
         private Duration retryDelay = Duration.ofSeconds(5);
         private Duration sendingLease = Duration.ofSeconds(30);
+        /** 单次查询拉取的 Outbox 事件批量大小。 */
+        private int batchSize = 50;
+        /** 单轮定时调度最多连续排空的批次数上限，避免积压或异常重试导致死循环。 */
+        private int maxBatchesPerTick = 20;
     }
 
     @Data

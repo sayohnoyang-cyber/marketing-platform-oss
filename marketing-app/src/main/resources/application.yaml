@@ -28,6 +28,15 @@ spring:
     multipart:
       max-file-size: 5MB
       max-request-size: 6MB
+  # 定时任务调度线程池：避免默认单线程被批量发券扫描阻塞，导致 Outbox 投递与超时票据回收饿死
+  task:
+    scheduling:
+      pool:
+        size: ${SCHEDULING_POOL_SIZE:4}
+      thread-name-prefix: marketing-sched-
+      shutdown:
+        await-termination: true
+        await-termination-period: 30s
 
 mybatis-plus:
   configuration:

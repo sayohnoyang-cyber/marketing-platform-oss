@@ -12,8 +12,10 @@ public final class RedisKeyPolicy {
         if (key == null || key.isBlank() || !key.contains(":")) {
             throw new IllegalArgumentException("Redis 键必须包含模块命名空间");
         }
+        // 防止各业务域（含重命名后的 offer 域）出现重复拼接命名空间前缀
         if (key.startsWith("identity:identity:")
                 || key.startsWith("coupon:coupon:")
+                || key.startsWith("offer:offer:")
                 || key.startsWith("shortlink:shortlink:")
                 || key.startsWith("campaign:campaign:")) {
             throw new IllegalArgumentException("Redis 键出现重复命名空间: " + key);

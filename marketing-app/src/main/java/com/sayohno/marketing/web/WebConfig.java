@@ -15,9 +15,10 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Override
     public void addCorsMappings(CorsRegistry registry) {
+        // 放行 PATCH 方法，避免前后端分离跨域部署时活动局部更新等接口被浏览器预检拦截
         registry.addMapping("/api/**")
                 .allowedOrigins(properties.getWeb().getCorsAllowedOrigins().toArray(String[]::new))
-                .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
+                .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
                 .allowedHeaders("*");
     }
 }

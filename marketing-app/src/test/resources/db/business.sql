@@ -407,6 +407,16 @@ CREATE TABLE IF NOT EXISTS campaign_capacity_baseline (
 CREATE INDEX IF NOT EXISTS idx_campaign_visit_metrics ON campaign_visit (activity_id, channel_id, valid_flag, visitor_id);
 CREATE INDEX IF NOT EXISTS idx_link_access_visitor ON link_access_log (link_id, visitor_id);
 
+-- 与 V015__add_missing_indexes.sql 保持一致的高频查询索引
+CREATE INDEX IF NOT EXISTS idx_claim_ticket_status_lease ON claim_ticket (status, lease_until);
+CREATE INDEX IF NOT EXISTS idx_claim_ticket_voucher ON claim_ticket (voucher_id);
+CREATE INDEX IF NOT EXISTS idx_claim_ticket_request ON claim_ticket (request_id);
+CREATE INDEX IF NOT EXISTS idx_campaign_claim_intent_voucher ON campaign_claim_intent (voucher_id);
+CREATE INDEX IF NOT EXISTS idx_issued_voucher_user_inventory ON issued_voucher (user_id, inventory_id);
+CREATE INDEX IF NOT EXISTS idx_issued_voucher_plan_inventory ON issued_voucher (plan_id, inventory_id);
+CREATE INDEX IF NOT EXISTS idx_outbox_type_aggregate ON infra_outbox_event (event_type, aggregate_id);
+CREATE INDEX IF NOT EXISTS idx_link_domain_uri_del ON link (domain, short_uri, del_time);
+
 -- 创建活动按工作空间和请求编号幂等，支持响应丢失后安全续存。
 CREATE TABLE IF NOT EXISTS campaign_create_request (
     id BIGINT NOT NULL,

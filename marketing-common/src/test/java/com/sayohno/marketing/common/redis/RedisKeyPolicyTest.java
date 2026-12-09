@@ -15,5 +15,6 @@ class RedisKeyPolicyTest {
     @Test
     void rejectsDoubledNamespace() {
         assertThrows(IllegalArgumentException.class, () -> RedisKeyPolicy.require("coupon:coupon:template:1"));
+        assertThrows(IllegalArgumentException.class, () -> RedisKeyPolicy.require("offer:offer:plan:1"));
     }
 }

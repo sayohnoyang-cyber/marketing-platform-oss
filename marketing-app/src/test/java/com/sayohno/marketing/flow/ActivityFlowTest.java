@@ -35,6 +35,7 @@ import com.sayohno.marketing.coupon.service.VoucherClaimService;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -76,7 +77,8 @@ class ActivityFlowTest {
     void activityClaimFollowsServerTimeAndChannelCredential() {
         Shop shop = shop();
         asMerchant(shop);
-        LocalDateTime now = LocalDateTime.now();
+        // 截断至秒，避免 Windows 100ns 时钟与 H2/MySQL DATETIME 精度差异导致等值断言偶发失败
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
         OfferPlan template = templateService.create(shop.storeCode(), "活动券", IssuerScope.MERCHANT, ApplyScope.STOREWIDE, null, BenefitKind.AMOUNT_OFF, 5,
                 now.minusDays(1), now.plusDays(3),
                 "{\"maxClaimsPerUser\":1}", "{\"capAmount\":\"1.00\",\"validityPeriodHours\":24}");
@@ -164,7 +166,8 @@ class ActivityFlowTest {
     void offlineKeepsAllocationAndMainLinkDoesNotNeedAChannel() {
         Shop shop = shop();
         asMerchant(shop);
-        LocalDateTime now = LocalDateTime.now();
+        // 截断至秒，避免 Windows 100ns 时钟与 H2/MySQL DATETIME 精度差异导致等值断言偶发失败
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
         OfferPlan template = templateService.create(shop.storeCode(), "百张券", IssuerScope.MERCHANT, ApplyScope.STOREWIDE, null, BenefitKind.AMOUNT_OFF, 100,
                 now.minusDays(1), now.plusDays(3),
                 "{\"maxClaimsPerUser\":2}", "{\"capAmount\":\"1.00\",\"validityPeriodHours\":24}");
@@ -195,7 +198,8 @@ class ActivityFlowTest {
     void asyncClaimPersistsCouponAndAttributionViaOutbox() {
         Shop shop = shop();
         asMerchant(shop);
-        LocalDateTime now = LocalDateTime.now();
+        // 截断至秒，避免 Windows 100ns 时钟与 H2/MySQL DATETIME 精度差异导致等值断言偶发失败
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
         OfferPlan template = templateService.create(shop.storeCode(), "异步秒杀券", IssuerScope.MERCHANT, ApplyScope.STOREWIDE, null, BenefitKind.AMOUNT_OFF, 10,
                 now.minusDays(1), now.plusDays(3),
                 "{\"maxClaimsPerUser\":1}", "{\"capAmount\":\"1.00\",\"validityPeriodHours\":24}");
@@ -238,7 +242,8 @@ class ActivityFlowTest {
     void couponTemplateAndActivityPeriodStayConsistent() {
         Shop shop = shop();
         asMerchant(shop);
-        LocalDateTime now = LocalDateTime.now();
+        // 截断至秒，避免 Windows 100ns 时钟与 H2/MySQL DATETIME 精度差异导致等值断言偶发失败
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
         var activity = campaignService.create("时间边界校验", now.minusHours(1), now.plusHours(1), now.plusDays(1));
         OfferPlan lateStart = templateService.create(shop.storeCode(), "晚生效券", IssuerScope.MERCHANT, ApplyScope.STOREWIDE, null, BenefitKind.AMOUNT_OFF, 10,
                 now.plusHours(2), now.plusDays(3),
@@ -275,7 +280,8 @@ class ActivityFlowTest {
     void listActivitiesSummaryMatchesSingleActivityStats() {
         Shop shop = shop();
         asMerchant(shop);
-        LocalDateTime now = LocalDateTime.now();
+        // 截断至秒，避免 Windows 100ns 时钟与 H2/MySQL DATETIME 精度差异导致等值断言偶发失败
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
         OfferPlan template = templateService.create(shop.storeCode(), "汇总券", IssuerScope.MERCHANT, ApplyScope.STOREWIDE, null, BenefitKind.AMOUNT_OFF, 10,
                 now.minusHours(1), now.plusDays(3),
                 "{\"maxClaimsPerUser\":1}", "{\"capAmount\":\"1.00\",\"validityPeriodHours\":24}");
