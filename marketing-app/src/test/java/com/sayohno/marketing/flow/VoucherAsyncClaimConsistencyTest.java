@@ -104,8 +104,16 @@ class VoucherAsyncClaimConsistencyTest {
                 () -> claimService.completeAsyncClaim(ticket.getId(), ticket.getReservationToken())));
         assertTrue(!TransactionSynchronizationManager.isActualTransactionActive());
 
-        // 通过 OutboxPublisher 投递，验证独立事务提交且 hold 已释放、Inbox 已登记
-        assertTrue(outboxPublisher.publishDue(20) >= 1);
+        // 通过 OutboxPublisher 排空全部待投递事件（避免共享 H2 库中前序测试残留 >20 条 Outbox 导致本条未被调度）
+        int totalPublished = 0;
+        for (int round = 0; round < 20; round++) {
+            int batch = outboxPublisher.publishDue(50);
+            totalPublished += batch;
+            if (batch == 0) {
+                break;
+            }
+        }
+        assertTrue(totalPublished >= 1);
         ClaimTicket done = ticketMapper.selectById(ticket.getId());
         assertEquals(ClaimTicketStatus.SUCCEEDED, done.getStatus());
         assertNotNull(done.getVoucherId());

@@ -120,10 +120,30 @@ public class GrantBatchService {
         StringBuilder csv = new StringBuilder("行号,用户ID,原因\n");
         for (GrantBatchError fail : fails) {
             csv.append(fail.getRowNo()).append(',')
-                    .append(fail.getUserId() == null ? "" : fail.getUserId()).append(',')
-                    .append(fail.getReason().replace(',', ' ')).append('\n');
+                    .append(escapeCsvCell(fail.getUserId() == null ? "" : String.valueOf(fail.getUserId()))).append(',')
+                    .append(escapeCsvCell(fail.getReason())).append('\n');
         }
         return csv.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 对 CSV 单元格执行公式注入防护与 RFC 4180 转义：
+     * 1. 若单元格以 =、+、-、@、Tab 或回车开头，前置单引号防止在 Excel 中作为公式执行；
+     * 2. 对包含逗号、双引号或换行的内容统一双引号包裹并转义内部引号。
+     */
+    static String escapeCsvCell(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        String sanitized = raw.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ');
+        char first = sanitized.charAt(0);
+        if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t') {
+            sanitized = "'" + sanitized;
+        }
+        if (sanitized.indexOf(',') >= 0 || sanitized.indexOf('"') >= 0) {
+            return "\"" + sanitized.replace("\"", "\"\"") + "\"";
+        }
+        return sanitized;
     }
 
     public int scanDue() {

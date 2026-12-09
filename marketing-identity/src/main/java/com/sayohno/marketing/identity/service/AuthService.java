@@ -246,8 +246,15 @@ public class AuthService {
         List<IamMerchantMember> members = memberMapper.selectList(Wrappers.<IamMerchantMember>lambdaQuery()
                 .eq(IamMerchantMember::getMerchantId, current.getMerchantId())
                 .orderByAsc(IamMerchantMember::getId));
+        if (members.isEmpty()) {
+            return List.of();
+        }
+        // 批量加载成员对应的用户信息，消除循环 selectById 带来的 N+1 查询
+        List<Long> userIds = members.stream().map(IamMerchantMember::getUserId).distinct().toList();
+        java.util.Map<Long, IamUser> userMap = userMapper.selectBatchIds(userIds).stream()
+                .collect(java.util.stream.Collectors.toMap(IamUser::getId, user -> user, (left, right) -> left));
         return members.stream().map(member -> {
-            IamUser user = userMapper.selectById(member.getUserId());
+            IamUser user = userMap.get(member.getUserId());
             return MemberView.builder()
                     .userId(String.valueOf(member.getUserId()))
                     .username(user == null ? null : user.getUsername())
@@ -327,14 +334,21 @@ public class AuthService {
                 .eq(IamMerchant::getOwnerUserId, userId).eq(IamMerchant::getStatus, IamStatus.ENABLED));
         if (owned != null) views.add(MembershipView.builder().merchantId(String.valueOf(owned.getId()))
                 .merchantName(owned.getName()).role(UserRole.OWNER).build());
-        views.addAll(memberMapper.activeMemberships(userId).stream().map(member -> {
-            IamMerchant merchant = merchantMapper.selectById(member.getMerchantId());
-            return MembershipView.builder()
-                    .merchantId(String.valueOf(member.getMerchantId()))
-                    .merchantName(merchant == null ? null : merchant.getName())
-                    .role(member.getRole())
-                    .build();
-        }).toList());
+        List<IamMerchantMember> memberships = memberMapper.activeMemberships(userId);
+        if (!memberships.isEmpty()) {
+            // 批量加载成员关联的工作空间名称，避免循环单条查询 N+1
+            List<Long> merchantIds = memberships.stream().map(IamMerchantMember::getMerchantId).distinct().toList();
+            java.util.Map<Long, IamMerchant> merchantMap = merchantMapper.selectBatchIds(merchantIds).stream()
+                    .collect(java.util.stream.Collectors.toMap(IamMerchant::getId, item -> item, (left, right) -> left));
+            views.addAll(memberships.stream().map(member -> {
+                IamMerchant merchant = merchantMap.get(member.getMerchantId());
+                return MembershipView.builder()
+                        .merchantId(String.valueOf(member.getMerchantId()))
+                        .merchantName(merchant == null ? null : merchant.getName())
+                        .role(member.getRole())
+                        .build();
+            }).toList());
+        }
         return views;
     }
 
