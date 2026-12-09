@@ -22,8 +22,13 @@ import com.sayohno.marketing.coupon.service.OfferPlanService;
 import com.sayohno.marketing.identity.service.MerchantAccessService;
 import com.sayohno.marketing.shortlink.dao.entity.Link;
 import com.sayohno.marketing.shortlink.service.LinkDirectoryService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -46,6 +51,8 @@ public class CampaignService implements DirectClaimGuard, com.sayohno.marketing.
     private final MerchantAccessService merchantAccessService;
     private final CampaignReservationMapper reservationMapper;
     private final Clock clock;
+    private final CampaignPageCache pageCache;
+    private final ApplicationEventPublisher eventPublisher;
 
     public CampaignService(CampaignActivityMapper activityMapper,
                            CampaignOfferMapper couponMapper,
@@ -56,6 +63,22 @@ public class CampaignService implements DirectClaimGuard, com.sayohno.marketing.
                            MerchantAccessService merchantAccessService,
                            CampaignReservationMapper reservationMapper,
                            Clock clock) {
+        this(activityMapper, couponMapper, templateService, allocationService, publishService,
+                linkDirectoryService, merchantAccessService, reservationMapper, clock, null, null);
+    }
+
+    @Autowired
+    public CampaignService(CampaignActivityMapper activityMapper,
+                           CampaignOfferMapper couponMapper,
+                           OfferPlanService templateService,
+                           OfferInventoryService allocationService,
+                           CampaignPublishService publishService,
+                           LinkDirectoryService linkDirectoryService,
+                           MerchantAccessService merchantAccessService,
+                           CampaignReservationMapper reservationMapper,
+                           Clock clock,
+                           ObjectProvider<CampaignPageCache> pageCacheProvider,
+                           ApplicationEventPublisher eventPublisher) {
         this.activityMapper = activityMapper;
         this.couponMapper = couponMapper;
         this.templateService = templateService;
@@ -65,6 +88,8 @@ public class CampaignService implements DirectClaimGuard, com.sayohno.marketing.
         this.merchantAccessService = merchantAccessService;
         this.reservationMapper = reservationMapper;
         this.clock = clock;
+        this.pageCache = pageCacheProvider == null ? null : pageCacheProvider.getIfAvailable();
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -167,9 +192,27 @@ public class CampaignService implements DirectClaimGuard, com.sayohno.marketing.
         if (activity.getStatus() == ActivityStatuses.CANCELLED) {
             return activity;
         }
-        CampaignActivity updated = changeStatus(activity, ActivityStatuses.CANCELLED);
+        Integer previousVersion = activity.getVersion();
+        int nextVersion = previousVersion + 1;
+        // 终止活动时同步将 mainEnabled 置为 false(0)，防止已终止活动继续放行主链访问与预览
+        int updated = activityMapper.update(null, Wrappers.<CampaignActivity>lambdaUpdate()
+                .set(CampaignActivity::getStatus, ActivityStatuses.CANCELLED)
+                .set(CampaignActivity::getMainEnabled, 0)
+                .set(CampaignActivity::getVersion, nextVersion)
+                .eq(CampaignActivity::getId, activity.getId())
+                .eq(CampaignActivity::getVersion, previousVersion));
+        if (updated != 1) {
+            throw new BizException(ErrorCode.CONFLICT, "活动已更新，请刷新后再保存");
+        }
+        activity.setStatus(ActivityStatuses.CANCELLED);
+        activity.setMainEnabled(0);
+        activity.setVersion(nextVersion);
+        if (activity.getMainLinkId() != null) {
+            linkDirectoryService.updateLink(activity.getMainLinkId(), null, activity.getEndTime(), 1);
+        }
         freezeCoupons(activityId);
-        return updated;
+        invalidateActivityCaches(activityId, previousVersion, nextVersion);
+        return activity;
     }
 
     @Transactional
@@ -251,6 +294,7 @@ public class CampaignService implements DirectClaimGuard, com.sayohno.marketing.
         if (activity.getMainLinkId() != null) {
             linkDirectoryService.updateLink(activity.getMainLinkId(), null, end, null);
         }
+        invalidateActivityCaches(activityId, activity.getVersion() - 1, activity.getVersion());
         return activity;
     }
 
@@ -304,9 +348,13 @@ public class CampaignService implements DirectClaimGuard, com.sayohno.marketing.
         if (activity.getMainLinkId() == null) {
             throw new BizException(ErrorCode.VALIDATION, "活动还没有主链");
         }
+        if (enabled && activity.getStatus() == ActivityStatuses.CANCELLED) {
+            throw new BizException(ErrorCode.CONFLICT, "已终止的活动不能开启主链");
+        }
         activity.setMainEnabled(enabled ? 1 : 0);
         activityMapper.updateById(activity);
         linkDirectoryService.updateLink(activity.getMainLinkId(), null, activity.getEndTime(), enabled ? 0 : 1);
+        invalidateActivityCaches(activityId, activity.getVersion(), activity.getVersion());
         return activity;
     }
 
@@ -581,18 +629,47 @@ public class CampaignService implements DirectClaimGuard, com.sayohno.marketing.
     }
 
     private CampaignActivity changeStatus(CampaignActivity activity, int status) {
-        int nextVersion = activity.getVersion() + 1;
+        int previousVersion = activity.getVersion();
+        int nextVersion = previousVersion + 1;
         int updated = activityMapper.update(null, Wrappers.<CampaignActivity>lambdaUpdate()
                 .set(CampaignActivity::getStatus, status)
                 .set(CampaignActivity::getVersion, nextVersion)
                 .eq(CampaignActivity::getId, activity.getId())
-                .eq(CampaignActivity::getVersion, activity.getVersion()));
+                .eq(CampaignActivity::getVersion, previousVersion));
         if (updated != 1) {
             throw new BizException(ErrorCode.CONFLICT, "活动已更新，请刷新后再保存");
         }
         activity.setStatus(status);
         activity.setVersion(nextVersion);
+        invalidateActivityCaches(activity.getId(), previousVersion, nextVersion);
         return activity;
+    }
+
+    /**
+     * 活动状态、主链开关或基础信息变更后，主动失效展示页缓存与本地异步元数据缓存；
+     * 若当前处于数据库事务内，则同步注册 afterCommit 再次清理，消除事务提交前的并发回填竞态。
+     */
+    private void invalidateActivityCaches(long activityId, Integer previousVersion, Integer nextVersion) {
+        Runnable action = () -> {
+            if (pageCache != null) {
+                pageCache.evict(activityId, previousVersion);
+                if (nextVersion != null && !nextVersion.equals(previousVersion)) {
+                    pageCache.evict(activityId, nextVersion);
+                }
+            }
+            if (eventPublisher != null) {
+                eventPublisher.publishEvent(new CampaignStateChangedEvent(activityId));
+            }
+        };
+        action.run();
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        }
     }
 
     private void assertCouponPeriodCovered(long activityId, LocalDateTime start, LocalDateTime end) {

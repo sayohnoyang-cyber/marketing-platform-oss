@@ -35,6 +35,9 @@ import com.sayohno.marketing.shortlink.dao.entity.LinkGroup;
 import com.sayohno.marketing.shortlink.service.LinkDirectoryService;
 import com.sayohno.marketing.shortlink.service.PublicLinkAddress;
 import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.event.EventListener;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -59,7 +62,9 @@ import java.util.concurrent.TimeUnit;
 
 @Service
 public class CampaignFlowService {
+    private static final Logger log = LoggerFactory.getLogger(CampaignFlowService.class);
     public static final String CONVERSION_EVENT = "campaign.conversion";
+    private static final long SHUTDOWN_DRAIN_TIMEOUT_SECONDS = 30L;
     private static final char[] ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".toCharArray();
     private final CampaignService campaignService;
     private final CampaignChannelMapper channelMapper;
@@ -133,9 +138,54 @@ public class CampaignFlowService {
         running = false;
         asyncClaimWorkers.shutdown();
         try {
-            asyncClaimWorkers.awaitTermination(15, TimeUnit.SECONDS);
+            boolean terminated = asyncClaimWorkers.awaitTermination(SHUTDOWN_DRAIN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (!terminated) {
+                int remaining = asyncClaimQueue.size();
+                log.error("异步领券线程池在 {} 秒内未完成优雅排空，剩余未处理任务数={}，将强制停止并尝试补偿库存",
+                        SHUTDOWN_DRAIN_TIMEOUT_SECONDS, remaining);
+                asyncClaimWorkers.shutdownNow();
+                compensateUndrainedQueueOnShutdown();
+            }
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
+            log.error("等待异步领券队列优雅排空时被中断，剩余未处理任务数={}", asyncClaimQueue.size(), exception);
+            asyncClaimWorkers.shutdownNow();
+            compensateUndrainedQueueOnShutdown();
+        }
+    }
+
+    /**
+     * 监听活动状态或主链变更事件，主动清理对应活动的本地异步元数据与访问凭证缓存。
+     */
+    @EventListener
+    public void onCampaignStateChanged(CampaignStateChangedEvent event) {
+        if (event != null) {
+            evictActivityCache(event.activityId());
+        }
+    }
+
+    public void evictActivityCache(long activityId) {
+        String prefix = activityId + ":";
+        asyncMetaCache.keySet().removeIf(key -> key.startsWith(prefix));
+        visitCache.entrySet().removeIf(entry -> Objects.equals(entry.getValue().visit().getActivityId(), activityId));
+    }
+
+    private void compensateUndrainedQueueOnShutdown() {
+        AsyncClaimWork work;
+        int compensated = 0;
+        while ((work = asyncClaimQueue.poll()) != null) {
+            try {
+                claimService.compensateAllocationByKey(work.inventoryId(), work.templateId(), work.userId(),
+                        work.templateCount(), work.allocCount(), work.claimKey());
+                inFlightClaims.put(work.ticketKey(), new InFlightClaim("FAILED", null, "服务停机未完成落库", System.currentTimeMillis()));
+                compensated++;
+            } catch (RuntimeException exception) {
+                log.error("停机清理未排空异步领券任务补偿库存失败 activityId={} userId={} requestId={}",
+                        work.activityId(), work.userId(), work.requestId(), exception);
+            }
+        }
+        if (compensated > 0) {
+            log.warn("停机期间已对 {} 条未排空的异步领券预扣任务执行 Redis 库存补偿", compensated);
         }
     }
 
@@ -472,6 +522,9 @@ public class CampaignFlowService {
      * 预扣成功后立即入队后台多线程消费落库并返回 RESERVED，落库失败自动回滚 Redis 库存。
      */
     public Map<String, Object> claimAsync(long userId, long activityId, long templateId, String requestId, String credential) {
+        if (!running) {
+            throw new BizException(ErrorCode.CONFLICT, "服务正在停机维护，请稍后重试");
+        }
         if (requestId == null || requestId.isBlank() || requestId.length() > 64) {
             throw new BizException(ErrorCode.VALIDATION, "requestId 长度必须在 1 到 64 之间");
         }
@@ -503,6 +556,8 @@ public class CampaignFlowService {
                 decision.claimSeq(), decision.allocCount(), ticketKey);
         if (!asyncClaimQueue.offer(work)) {
             inFlightClaims.remove(ticketKey);
+            log.warn("异步领券内存队列已满，立即回滚预扣库存 activityId={} userId={} requestId={}",
+                    activityId, userId, trimmedRequestId);
             claimService.compensateAllocationByKey(meta.inventoryId(), templateId, userId,
                     decision.claimSeq(), decision.allocCount(), claimKey);
             throw new BizException(ErrorCode.RATE_LIMITED, "当前领券排队较多，请稍后重试");
@@ -511,26 +566,54 @@ public class CampaignFlowService {
     }
 
     /**
-     * 查询异步领券处理结果，优先读取内存队列状态，落库完成后返回完整券信息。
+     * 查询异步领券处理结果：
+     * 1. 不依赖活动当前仍处于开场状态，避免活动暂停或结束后用户无法查询已提交的领券结果；
+     * 2. 完善数据库 claim_ticket 兜底查询，降低进程重启或多实例路由下内存态缺失的风险。
      */
     public Map<String, Object> claimStatus(long userId, long activityId, long templateId, String requestId) {
-        AsyncClaimMeta meta = loadAsyncMeta(activityId, templateId, null);
+        long inventoryId = resolveInventoryIdForStatus(activityId, templateId);
         String trimmedRequestId = requestId == null ? "" : requestId.trim();
-        String ticketKey = userId + ":" + templateId + ":" + meta.inventoryId() + ":" + trimmedRequestId;
+        String ticketKey = userId + ":" + templateId + ":" + inventoryId + ":" + trimmedRequestId;
         InFlightClaim inFlight = inFlightClaims.get(ticketKey);
-        if (inFlight != null) {
-            if ("RESERVED".equals(inFlight.status())) {
-                return ticketView(new VoucherClaimService.ClaimReceipt(trimmedRequestId, "RESERVED", null, null));
-            }
-            if ("FAILED".equals(inFlight.status())) {
-                return ticketView(new VoucherClaimService.ClaimReceipt(trimmedRequestId, "FAILED", null, null));
-            }
+        if (inFlight != null && "RESERVED".equals(inFlight.status())) {
+            return ticketView(new VoucherClaimService.ClaimReceipt(trimmedRequestId, "RESERVED", null, null));
         }
-        VoucherClaimService.ClaimReceipt ticket = claimService.findClaimTicket(userId, templateId, meta.inventoryId(), trimmedRequestId);
-        if ("SUCCESS".equals(ticket.status()) && ticket.voucherId() != null) {
-            completeClaimAttribution(ticket.voucherId());
+        try {
+            VoucherClaimService.ClaimReceipt ticket = claimService.findClaimTicket(userId, templateId, inventoryId, trimmedRequestId);
+            if ("SUCCESS".equals(ticket.status()) && ticket.voucherId() != null) {
+                try {
+                    completeClaimAttribution(ticket.voucherId());
+                } catch (RuntimeException exception) {
+                    // 归因补齐异常不得阻断已发券的查单返回
+                    log.error("查单时幂等补齐归因失败 activityId={} userId={} voucherId={}",
+                            activityId, userId, ticket.voucherId(), exception);
+                }
+            }
+            return ticketView(ticket);
+        } catch (BizException exception) {
+            if (exception.getErrorCode() == ErrorCode.NOT_FOUND && inFlight != null) {
+                if ("SUCCESS".equals(inFlight.status()) && inFlight.voucherId() != null) {
+                    return ticketView(new VoucherClaimService.ClaimReceipt(trimmedRequestId, "SUCCESS", inFlight.voucherId(), null));
+                }
+                if ("FAILED".equals(inFlight.status())) {
+                    return ticketView(new VoucherClaimService.ClaimReceipt(trimmedRequestId, "FAILED", null, null));
+                }
+            }
+            throw exception;
         }
-        return ticketView(ticket);
+    }
+
+    private long resolveInventoryIdForStatus(long activityId, long templateId) {
+        CampaignOffer linked = couponMapper.selectOne(Wrappers.<CampaignOffer>lambdaQuery()
+                .eq(CampaignOffer::getActivityId, activityId)
+                .eq(CampaignOffer::getPlanId, templateId));
+        if (linked == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "这张券不属于这场活动");
+        }
+        if (linked.getInventoryId() == null) {
+            throw new BizException(ErrorCode.VALIDATION, "这场活动还没有投放");
+        }
+        return linked.getInventoryId();
     }
 
     private void drainAsyncLoop() {
@@ -546,16 +629,28 @@ public class CampaignFlowService {
                     Thread.currentThread().interrupt();
                     break;
                 }
-            } catch (RuntimeException ignored) {
+                log.warn("异步领券消费线程在运行期收到中断信号", exception);
+            } catch (RuntimeException exception) {
+                log.error("异步领券后台消费循环出现未预期异常", exception);
             }
         }
     }
 
-    private void processAsyncWork(AsyncClaimWork work) {
+    void processAsyncWork(AsyncClaimWork work) {
+        IssuedVoucher coupon;
         try {
-            IssuedVoucher coupon = claimService.persistAsyncClaim(
+            coupon = claimService.persistAsyncClaim(
                     work.userId(), work.templateId(), work.inventoryId(), IssuerScope.MERCHANT,
                     work.requestId(), work.claimKey(), work.templateCount(), work.allocCount());
+        } catch (RuntimeException exception) {
+            log.error("异步领券核心发券落库失败 activityId={} userId={} planId={} requestId={}",
+                    work.activityId(), work.userId(), work.templateId(), work.requestId(), exception);
+            inFlightClaims.put(work.ticketKey(), new InFlightClaim("FAILED", null, exception.getMessage(), System.currentTimeMillis()));
+            return;
+        }
+        // 核心发券事务已提交，立即置为 SUCCESS；后续归因写库异常绝对不能覆盖已成功的发券状态
+        inFlightClaims.put(work.ticketKey(), new InFlightClaim("SUCCESS", coupon.getId(), null, System.currentTimeMillis()));
+        try {
             transactionTemplate.executeWithoutResult(status -> {
                 CampaignClaimIntent intent = intentMapper.selectOne(Wrappers.<CampaignClaimIntent>lambdaQuery()
                         .eq(CampaignClaimIntent::getUserId, work.userId())
@@ -583,9 +678,9 @@ public class CampaignFlowService {
                 recordConversion("claim:" + coupon.getId(), "CLAIM", work.activityId(),
                         work.channelId(), work.visitId(), work.userId(), coupon.getId(), null, LocalDateTime.now(clock));
             });
-            inFlightClaims.put(work.ticketKey(), new InFlightClaim("SUCCESS", coupon.getId(), null, System.currentTimeMillis()));
         } catch (RuntimeException exception) {
-            inFlightClaims.put(work.ticketKey(), new InFlightClaim("FAILED", null, exception.getMessage(), System.currentTimeMillis()));
+            log.error("异步领券归因写入失败（发券已成功，保持 SUCCESS 状态） activityId={} userId={} voucherId={} requestId={}",
+                    work.activityId(), work.userId(), coupon.getId(), work.requestId(), exception);
         }
     }
 
@@ -690,9 +785,9 @@ public class CampaignFlowService {
         }
     }
 
-    private record AsyncClaimWork(long userId, long activityId, long templateId, long inventoryId,
-                                  Long channelId, Long visitId, String requestId, String claimKey,
-                                  int templateCount, int allocCount, String ticketKey) {
+    record AsyncClaimWork(long userId, long activityId, long templateId, long inventoryId,
+                          Long channelId, Long visitId, String requestId, String claimKey,
+                          int templateCount, int allocCount, String ticketKey) {
     }
 
     /**

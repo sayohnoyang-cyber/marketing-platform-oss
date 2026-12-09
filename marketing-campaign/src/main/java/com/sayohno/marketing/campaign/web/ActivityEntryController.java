@@ -1,6 +1,7 @@
 package com.sayohno.marketing.campaign.web;
 
 import com.sayohno.marketing.campaign.service.CampaignFlowService;
+import com.sayohno.marketing.campaign.service.PublicEntryRateLimiter;
 import com.sayohno.marketing.campaign.web.dto.ActivityClaimRequest;
 import com.sayohno.marketing.campaign.web.dto.EntryRequest;
 import com.sayohno.marketing.common.context.UserContext;
@@ -10,6 +11,7 @@ import jakarta.validation.Valid;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import com.sayohno.marketing.common.web.VisitorIdentity;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -21,18 +23,29 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class ActivityEntryController {
     private final CampaignFlowService flowService;
+    private final PublicEntryRateLimiter publicEntryRateLimiter;
 
     public ActivityEntryController(CampaignFlowService flowService) {
+        this(flowService, new PublicEntryRateLimiter(null, null));
+    }
+
+    @Autowired
+    public ActivityEntryController(CampaignFlowService flowService, PublicEntryRateLimiter publicEntryRateLimiter) {
         this.flowService = flowService;
+        this.publicEntryRateLimiter = publicEntryRateLimiter;
     }
 
     @PostMapping("/api/public/activities/entry")
     public Result<?> entry(@Valid @RequestBody EntryRequest request, HttpServletRequest http, HttpServletResponse response) {
+        // 免登录公开入口先执行频率限流，阻断高频刷库 DoS
+        publicEntryRateLimiter.checkEntry(http);
         return Results.success(identify(flowService.entry(request.requiredShortUri(), request.getChannelCode(), VisitorIdentity.resolve(http, response), VisitorIdentity.humanCandidate(http))));
     }
 
     @PostMapping("/api/public/activities/{id}/visit")
     public Result<?> visit(@PathVariable long id, @RequestBody EntryRequest request, HttpServletRequest http, HttpServletResponse response) {
+        // 免登录公开访问入口先执行频率限流，阻断高频写 campaign_visit 表
+        publicEntryRateLimiter.checkEntry(http);
         return Results.success(identify(flowService.visit(id, request.getChannelCode(), VisitorIdentity.resolve(http, response), VisitorIdentity.humanCandidate(http))));
     }
 
