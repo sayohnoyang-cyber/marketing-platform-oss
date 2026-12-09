@@ -51,7 +51,7 @@
           <template v-if="selected">
             <div class="checkrow">
               <span>投放数量</span>
-              <input v-model.number="form.quantity" aria-label="投放数量" type="number" min="1" :max="selected.stock" />
+              <input v-model.number="form.quantity" aria-label="投放数量" type="number" min="1" :max="selected.inventoryQty" />
             </div>
             <div class="checkrow">
               <span>每人限领</span>
@@ -149,7 +149,8 @@ export default {
     checks() {
       const coupon = this.selected
       const covered = coupon && this.timeOk && this.covers(coupon)
-      const stockOk = coupon && Number.isInteger(Number(this.form.quantity)) && Number(this.form.quantity) >= 1 && Number(this.form.quantity) <= Number(coupon.stock)
+      // 后端 OfferPlan 库存字段已统一为 inventoryQty
+      const stockOk = coupon && Number.isInteger(Number(this.form.quantity)) && Number(this.form.quantity) >= 1 && Number(this.form.quantity) <= Number(coupon.inventoryQty)
       const budgetOk = coupon && this.giveCents() <= this.budgetCents()
       return [
         { ok: Boolean(this.form.name), label: '活动名称' },
@@ -237,8 +238,8 @@ export default {
     },
     choose(item) {
       this.form.planId = this.form.planId === String(item.id) ? '' : String(item.id)
-      if (this.selected && Number(this.form.quantity) > Number(this.selected.stock)) {
-        this.form.quantity = Number(this.selected.stock) || 1
+      if (this.selected && Number(this.form.quantity) > Number(this.selected.inventoryQty)) {
+        this.form.quantity = Number(this.selected.inventoryQty) || 1
       }
       if (this.form.maxClaimsPerUser > this.personLimit(this.selected)) this.form.maxClaimsPerUser = 1
     },

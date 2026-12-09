@@ -115,14 +115,14 @@ export default {
   components: { EntryLink, EmptyState, StudioModal, ActivityPicker, DotStage },
   data() {
     return {
-      summary: null, statsDefinition: '', tones: ['#c6613f','#788c5d','#6a9bcc','#c8a26b','#8a7fb0'], rows: [], filter: 'ALL', selectedActivity: null, keyword: '', stateFilter: 'ALL', page: 1, pageSize: 20, total: 0, requestToken: 0,
+      summary: null, statsDefinition: '', tones: ['#c6613f','#788c5d','#6a9bcc','#c8a26b','#8a7fb0'], rows: [], filter: 'ALL', selectedActivity: null, keyword: '', stateFilter: 'ALL', page: 1, pageSize: 20, appliedPageSize: 20, total: 0, requestToken: 0,
       copyingUrl: '', copiedUrl: '', copyMessage: '', copyTimer: null, manualCopyUrl: '',
       createdLink: null, createdCopied: false, linkName: '', createActivity: null, editing: null, stopping: null, editOrigin: '', notice: '', formError: '', pendingKey: '', pendingSignature: '', show: false, originUrl: '', loading: false, saving: false, error: ''
     }
   },
   computed: {
     hasFilters() { return Boolean(this.keyword || this.filter !== 'ALL' || this.stateFilter !== 'ALL') },
-    pages() { return Math.max(1, Math.ceil(this.total / this.pageSize)) },
+    pages() { return Math.max(1, Math.ceil(this.total / Math.max(1, this.appliedPageSize || this.pageSize))) },
     filterSignature() { return JSON.stringify([this.filter, this.stateFilter, this.pageSize]) }
   },
   watch: { filterSignature() { this.loadPage(1) } },
@@ -175,7 +175,10 @@ export default {
         if (token !== this.requestToken) return
         const data = response.data
         this.rows = linkRows(data.records || [])
-        this.page = Number(data.page); this.total = Number(data.total); this.pageSize = Number(data.size)
+        this.page = Number(data.page); this.total = Number(data.total)
+        // 避免将响应 data.size 反向写回被 filterSignature 监听的 pageSize，防止后端分页上限小于前端选项时触发死循环
+        const serverSize = Number(data.size)
+        this.appliedPageSize = serverSize > 0 ? serverSize : this.pageSize
         this.summary = data.summary; this.statsDefinition = data.definition || ''
       } catch (error) {
         if (token === this.requestToken) { this.rows = []; this.total = 0; this.error = error?.message || '短链读取失败' }

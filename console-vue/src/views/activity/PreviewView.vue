@@ -78,7 +78,8 @@ export default {
     blocked() {
       if (!this.current) return '尚未选择活动'
       const status = this.current.publishStatus || this.current.phase
-      const reasons = { DRAFT: '活动尚未发布', OFFLINE: '活动已下线', CANCELLED: '活动已终止', PAUSED: '活动已暂停' }
+      // 同时兼容 publishStatus=TERMINATED 与 phase=CANCELLED，避免已终止活动放行预览领券
+      const reasons = { DRAFT: '活动尚未发布', OFFLINE: '活动已下线', CANCELLED: '活动已终止', TERMINATED: '活动已终止', PAUSED: '活动已暂停' }
       if (reasons[status]) return reasons[status]
       if (!this.current.fullShortUrl || this.current.mainEnabled === false) return '主链已停用'
       if (this.source !== 'direct') {

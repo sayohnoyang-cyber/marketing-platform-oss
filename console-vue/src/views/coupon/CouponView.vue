@@ -40,7 +40,7 @@
                 <thead><tr><th>券模板</th><th>规则</th><th>有效期</th><th>发行总量</th><th>已投放</th><th>可投放剩余</th><th>用于活动</th></tr></thead>
                 <tbody>
                   <tr v-for="item in records" :key="item.id">
-                    <td><strong>{{ item.name }}</strong></td>
+                    <td><strong>{{ item.title }}</strong></td>
                     <td>{{ ruleText(item) }}</td>
                     <td>{{ clockLabel(item.usableUntil) }}</td>
                     <td>{{ formatNumber(item.issuedTotal) }}</td>
@@ -82,7 +82,7 @@
           <div class="card rc">
             <h3>即将到期</h3>
             <p v-if="!soon.length" class="muted">还没有券模板。</p>
-            <div v-for="item in soon" :key="item.id" class="checkrow"><span>{{ item.name }}</span><b class="expire-date">{{ shortEnd(item) }} 到期</b></div>
+            <div v-for="item in soon" :key="item.id" class="checkrow"><span>{{ item.title }}</span><b class="expire-date">{{ shortEnd(item) }} 到期</b></div>
           </div>
 
         </aside>
@@ -194,7 +194,8 @@ export default {
     localNow() {
       const now = new Date()
       const pad = (value) => String(value).padStart(2, '0')
-      return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
+      // 秒数归零，确保与 datetime-local 分钟精度对齐，避免同分钟内建券后立即建活动校验失败
+      return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}:00`
     },
     async create() {
       this.saving = true

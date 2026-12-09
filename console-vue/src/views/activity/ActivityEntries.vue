@@ -17,6 +17,7 @@
 
 <script>
 import EntryLink from '@/components/EntryLink.vue'
+import { copyText } from '@/lib/clipboard'
 import { formatNumber } from './format'
 export default {
   components: { EntryLink },
@@ -33,8 +34,14 @@ export default {
     formatNumber,
     async copy(url) {
       this.failed = false
-      try { await navigator.clipboard.writeText(url); this.notice = '入口链接已复制' }
-      catch { this.failed = true; this.notice = '复制失败，请手动复制入口地址' }
+      try {
+        // 统一使用兼容 HTTP 环境的剪贴板复制工具
+        await copyText(url)
+        this.notice = '入口链接已复制'
+      } catch {
+        this.failed = true
+        this.notice = '复制失败，请手动复制入口地址'
+      }
     },
     page(item) {
       if (!this.main.fullShortUrl) return '主链未生成'

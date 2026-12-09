@@ -32,6 +32,7 @@
 import { forecastCalibration, activityReport, listForecasts, saveForecast, listCapacityBaselines, createCapacityBaseline, applyRateLimit, getRateLimit, disableRateLimit } from '@/api/campaign'
 import StudioModal from '@/components/StudioModal.vue'
 import OpeningPlanCard from '../OpeningPlanCard.vue'
+import { requestId } from '@/lib/requestId.mjs'
 import { formatNumber, clockLabel, fromLocalInput, toLocalInput } from '../format'
 import { estimateForecast } from '../forecastModel'
 export default {
@@ -86,8 +87,12 @@ export default {
     async save() {
       if (this.saving) return
       this.normalizeExtra(); this.saving = true; this.error = ''; this.message = ''
-      if (this.pendingSignature !== this.draftSignature || !this.pendingKey) { this.pendingSignature = this.draftSignature; this.pendingKey = crypto.randomUUID() }
       try {
+        // 幂等键生成纳入 try/finally 保护，避免非安全上下文异常锁死保存按钮
+        if (this.pendingSignature !== this.draftSignature || !this.pendingKey) {
+          this.pendingSignature = this.draftSignature
+          this.pendingKey = requestId()
+        }
         const response = await saveForecast(this.activity.id, { requestKey: this.pendingKey, arrivalRates: Object.fromEntries(this.rows.map(row => [row.key, row.rate])), growthPercent: this.growth, attempts: this.attempts, scenario: this.scenario, unreservedQps: Number(this.unreservedQps) || 0, baselineId: this.baselineId || null })
         this.rows = response.data.data.rows.map(row => ({ ...row, reservations: Number(row.reservations), rate: Number(row.rate) })); this.restore(response.data); this.pendingKey = ''; this.limitKey = ''; this.history = [response.data, ...this.history.filter(row => row.id !== response.data.id)].slice(0,20); this.message = '预测已保存'; this.$refs.openingPlan?.load(); this.$emit('forecast-saved', response.data)
       } catch (error) { if (error?.code === 'A000005') this.pendingKey = ''; this.error = error?.message || '预测保存失败' }
@@ -95,9 +100,11 @@ export default {
     },
     async apply() {
       if (this.dirty || !this.saved || this.applying) return
-      this.applying = true; this.error = ''; if (!this.limitKey) this.limitKey = crypto.randomUUID()
-      try { await applyRateLimit(this.activity.id, { requestKey: this.limitKey, forecastId: this.saved.id }); this.policy = (await getRateLimit(this.activity.id)).data; this.message = '活动总额度与来源额度已应用到真实领券请求'; this.limitKey = '' }
-      catch (error) { this.error = error?.message || '策略应用失败' }
+      this.applying = true; this.error = ''
+      try {
+        if (!this.limitKey) this.limitKey = requestId()
+        await applyRateLimit(this.activity.id, { requestKey: this.limitKey, forecastId: this.saved.id }); this.policy = (await getRateLimit(this.activity.id)).data; this.message = '活动总额度与来源额度已应用到真实领券请求'; this.limitKey = ''
+      } catch (error) { this.error = error?.message || '策略应用失败' }
       finally { this.applying = false }
     },
     async disable() { this.applying = true; try { await disableRateLimit(this.activity.id); this.policy = { status: 'INACTIVE' }; this.message = '限流策略已停用' } catch (error) { this.error = error?.message || '停用失败' } finally { this.applying = false } },

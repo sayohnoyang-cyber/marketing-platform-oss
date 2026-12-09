@@ -31,6 +31,8 @@ import EntryLink from '@/components/EntryLink.vue'
 import QRCode from 'qrcode'
 import StudioModal from '@/components/StudioModal.vue'
 import ActivityEntries from '../ActivityEntries.vue'
+import { copyText } from '@/lib/clipboard'
+import { requestId } from '@/lib/requestId.mjs'
 import { activityReport, addChannel, openMainLink, setChannelEnabled, setMainEnabled } from '@/api/campaign'
 export default {
   components: { EntryLink, StudioModal, ActivityEntries },
@@ -43,16 +45,37 @@ export default {
     async loadReport() { const token = ++this.reportToken; this.reportLoading = true; this.reportError = ''; try { const response = await activityReport(this.activity.id); if (token === this.reportToken) this.reports = response.data || [] } catch (error) { if (token === this.reportToken) this.reportError = error?.message || '统计读取失败' } finally { if (token === this.reportToken) this.reportLoading = false } },
     async showQr() { this.failed = false; try { this.qr = await QRCode.toDataURL(this.main.fullShortUrl, { margin: 2, width: 480 }); this.dialog = 'qr' } catch { this.failed = true; this.message = '二维码生成失败，请重试' } },
     async createMain() { this.saving = true; this.failed = false; try { await openMainLink(this.activity.id); this.message = '主链已生成'; this.$emit('reload') } catch (error) { this.failed = true; this.message = error?.message || '主链生成失败' } finally { this.saving = false } },
-    async copyMain() { this.failed = false; try { await navigator.clipboard.writeText(this.main.fullShortUrl); this.message = '主链已复制' } catch { this.failed = true; this.message = '复制失败，请手动复制上方链接' } },
+    async copyMain() {
+      this.failed = false
+      try {
+        // 使用带降级方案的 copyText，保证非 HTTPS 局域网环境也可正常复制
+        await copyText(this.main.fullShortUrl)
+        this.message = '主链已复制'
+      } catch {
+        this.failed = true
+        this.message = '复制失败，请手动复制上方链接'
+      }
+    },
     requestToggle(channel) { this.failed = false; this.message = ''; this.toggleTarget = channel; const on = channel ? channel.status === 1 : this.main.enabled; if (on) this.dialog = 'toggle'; else this.toggle() },
     async toggle() { if (this.saving) return; this.saving = true; this.failed = false; try { if (this.toggleTarget) await setChannelEnabled(this.activity.id, this.toggleTarget.id, this.toggleTarget.status !== 1); else await setMainEnabled(this.activity.id, !this.main.enabled); this.dialog = ''; this.message = '入口状态已更新'; this.$emit('reload') } catch (error) { this.failed = true; this.message = error?.message || '入口更新失败' } finally { this.saving = false } },
     async add() {
       if (!this.channelName || this.saving) return
       this.saving = true; this.failed = false; this.message = ''
-      if (this.pendingName !== `${this.channelName}|${this.channelCode}` || !this.pendingKey) { this.pendingName = `${this.channelName}|${this.channelCode}`; this.pendingKey = crypto.randomUUID() }
-      try { await addChannel(this.activity.id, { name: this.channelName, channelCode: this.channelCode || null, idempotencyKey: this.pendingKey }); this.channelName = ''; this.channelCode = ''; this.pendingKey = ''; this.pendingName = ''; this.dialog = ''; this.message = '渠道已添加'; this.$emit('reload') }
-      catch (error) { this.failed = true; this.message = error?.message || '渠道添加失败' }
-      finally { this.saving = false }
+      try {
+        // 将幂等键生成放入 try 块内，防止异常跳过 finally 导致按钮永久锁死
+        if (this.pendingName !== `${this.channelName}|${this.channelCode}` || !this.pendingKey) {
+          this.pendingName = `${this.channelName}|${this.channelCode}`
+          this.pendingKey = requestId()
+        }
+        await addChannel(this.activity.id, { name: this.channelName, channelCode: this.channelCode || null, idempotencyKey: this.pendingKey })
+        this.channelName = ''; this.channelCode = ''; this.pendingKey = ''; this.pendingName = ''; this.dialog = ''; this.message = '渠道已添加'
+        this.$emit('reload')
+      } catch (error) {
+        this.failed = true
+        this.message = error?.message || '渠道添加失败'
+      } finally {
+        this.saving = false
+      }
     }
   }
 }

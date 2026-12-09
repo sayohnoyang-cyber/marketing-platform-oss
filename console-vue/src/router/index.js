@@ -43,7 +43,9 @@ const router = createRouter({
         { path: 'links', name: 'links', meta: { title: '短链管理' }, component: () => import('@/views/link/LinkView.vue') },
         { path: 'account', name: 'account', meta: { title: '账号' }, component: () => import('@/views/account/AccountView.vue') }
       ]
-    }
+    },
+    // 404 兜底路由，防止访问未知路径出现白屏
+    { path: '/:pathMatch(.*)*', name: 'not-found', component: () => import('@/views/error/NotFoundView.vue'), meta: { public: true, title: '页面未找到' } }
   ]
 })
 
@@ -55,6 +57,12 @@ router.beforeEach((to) => {
     return { path: '/login', query: { return: to.fullPath } }
   }
   return true
+})
+
+router.afterEach((to) => {
+  // 同步当前路由标题到浏览器标签页，提升多标签页运营辨识度
+  const pageTitle = to.meta?.title
+  document.title = pageTitle ? `${pageTitle} · 序 · 营销工作台` : '序 · 营销工作台'
 })
 
 export default router

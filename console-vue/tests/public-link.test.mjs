@@ -27,3 +27,15 @@ test('clickable links retain the complete destination and reject non-web schemes
     assert.equal(webLinkHref(value), '')
   }
 })
+
+test('normalizePublicLinks preserves non-plain objects such as Blob, ArrayBuffer and Date', () => {
+  const buffer = new ArrayBuffer(8)
+  const date = new Date('2026-12-01T00:00:00Z')
+  const blob = new Blob(['hello'], { type: 'text/plain' })
+  assert.equal(normalizePublicLinks(buffer, 'http://10.0.0.1:9100'), buffer)
+  assert.equal(normalizePublicLinks(blob, 'http://10.0.0.1:9100'), blob)
+  const wrapped = normalizePublicLinks({ file: blob, createdAt: date, fullShortUrl: '127.0.0.1:9100/s/x' }, 'http://10.0.0.1:9100')
+  assert.equal(wrapped.file, blob)
+  assert.equal(wrapped.createdAt, date)
+  assert.equal(wrapped.fullShortUrl, 'http://10.0.0.1:9100/s/x')
+})

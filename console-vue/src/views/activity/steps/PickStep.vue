@@ -7,7 +7,7 @@
     <div v-else class="pickgrid">
       <div class="card flow-pad">
         <div class="sectionhead flush"><h2>本场优惠券</h2><button class="linkbtn" :disabled="!canChange" @click="picker = true">更换券</button></div>
-        <div class="pickhead"><div class="pn">{{ couponFace(selected?.benefitPolicy || activity.couponRule) }}</div><div><strong>{{ selected?.name || activity.couponName }}</strong><p>{{ couponRuleText(selected?.benefitPolicy || activity.couponRule) }}</p></div></div>
+        <div class="pickhead"><div class="pn">{{ couponFace(selected?.benefitPolicy || activity.couponRule) }}</div><div><strong>{{ selected?.title || activity.couponName }}</strong><p>{{ couponRuleText(selected?.benefitPolicy || activity.couponRule) }}</p></div></div>
         <div class="checkrow"><span>券使用有效期</span><b>{{ clockLabel(selected?.usableUntil || activity.couponValidEndTime) }}</b></div>
         <div class="checkrow"><span>券模板发行总量</span><b>{{ formatNumber(selected?.issuedTotal) }} 张</b></div>
         <div class="checkrow"><span>本场可投放上限</span><b>{{ formatNumber(sliderMax) }} 张</b></div>
@@ -41,6 +41,7 @@ import CouponChoice from '@/components/CouponChoice.vue'
 import { saveOffer } from '@/api/campaign'
 import { listAllTemplates } from '@/api/coupon'
 import StudioModal from '@/components/StudioModal.vue'
+import { requestId } from '@/lib/requestId.mjs'
 import { clockLabel, formatNumber, leftOf, couponFace, couponRuleText, moneyTimes, ruleAmount } from '../format'
 
 export default {
@@ -70,7 +71,8 @@ export default {
       return limit || 1
     },
     sliderMax() {
-      const stock = Number(this.selected?.stock || 0)
+      // 后端 OfferPlan 使用 inventoryQty 表示当前剩余可投放库存
+      const stock = Number(this.selected?.inventoryQty || 0)
       const same = String(this.activity.planId || '') === this.form.planId
       const held = same ? Number(this.activity.quantity || 0) : 0
       return Math.max(1, stock + held)
@@ -177,7 +179,8 @@ export default {
       const signature = this.signature()
       if (this.pendingSignature !== signature || !this.pendingKey) {
         this.pendingSignature = signature
-        this.pendingKey = crypto.randomUUID()
+        // 统一使用支持 HTTP 降级的 requestId，避免非 HTTPS 下 crypto.randomUUID 抛错
+        this.pendingKey = requestId()
       }
       return this.pendingKey
     },

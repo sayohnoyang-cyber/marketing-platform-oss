@@ -1,6 +1,12 @@
 import { readFile } from 'node:fs/promises'
+import { webcrypto } from 'node:crypto'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+
+// 兼容 Node 18 测试环境未默认挂载 globalThis.crypto 的场景
+if (!globalThis.crypto) {
+  globalThis.crypto = webcrypto
+}
 
 async function source(name) {
   const text = await readFile(new URL(`../src/views/activity/${name}.js`, import.meta.url), 'utf8')
@@ -214,13 +220,15 @@ test('paged link rows preserve shared short codes, channel attribution and opera
   const rows = linkRows([
     { entryKey: 'm-1', name: '会员礼遇 · 第一场', activityId: '1', kind: 'MAIN', fullShortUrl: 'https://example.com/s/abc', onFlag: true, effectiveFlag: true },
     { entryKey: 'c-2', name: '微信', activityId: '1', channelId: '2', kind: 'CHANNEL', source: 'wx', fullShortUrl: 'https://example.com/s/abc', onFlag: true, effectiveFlag: false },
-    { entryKey: 'p-3', name: '外链', linkId: '3', kind: 'PLAIN', fullShortUrl: 'https://example.com/s/plain', origin: 'https://example.com/offer', onFlag: false, effectiveFlag: false }
+    { entryKey: 'p-3', name: '外链', linkId: '3', kind: 'PLAIN', fullShortUrl: 'https://example.com/s/plain', origin: 'https://example.com/offer', onFlag: false, effectiveFlag: false },
+    { entryKey: 'c-bad', name: '异常短链', activityId: '1', channelId: '4', kind: 'CHANNEL', source: 'dy', fullShortUrl: '://malformed-url', onFlag: true, effectiveFlag: false }
   ])
   assert.equal(rows[0].name, '会员礼遇 · 主链')
   assert.equal(rows[1].url, 'https://example.com/s/abc?c=wx')
   assert.equal(rows[1].channelId, '2')
   assert.equal(rows[1].on, true); assert.equal(rows[1].effective, false)
   assert.equal(rows[2].linkId, '3'); assert.equal(rows[2].origin, 'https://example.com/offer')
+  assert.equal(rows[3].url, '://malformed-url?c=dy')
 })
 
 async function linkHarness(list) {

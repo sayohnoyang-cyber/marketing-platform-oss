@@ -71,6 +71,7 @@
 
 <script>
 import { listForecasts, listPreparationRuns, activityChecks, getActivity, offlineActivity, openMainLink, publishActivity, terminateActivity } from '@/api/campaign'
+import { copyText } from '@/lib/clipboard'
 import { clockLabel, displayPhase, formatNumber, leftOf, phaseText } from './format'
 import StudioModal from '@/components/StudioModal.vue'
 
@@ -212,8 +213,13 @@ export default {
           await this.load()
           return
         }
-        await navigator.clipboard.writeText(this.mainLink.fullShortUrl)
-        this.notice = '主链已复制'
+        // 使用支持非 HTTPS 降级的 copyText 复制主链，失败时提示手动复制
+        try {
+          await copyText(this.mainLink.fullShortUrl)
+          this.notice = '主链已复制'
+        } catch {
+          this.actionError = `复制失败，请手动复制主链：${this.mainLink.fullShortUrl}`
+        }
       } catch (error) {
         this.actionError = error?.message || '主链操作失败'
       }
