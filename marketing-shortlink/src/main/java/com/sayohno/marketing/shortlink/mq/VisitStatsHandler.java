@@ -82,7 +82,12 @@ public class VisitStatsHandler implements OutboxHandler {
             visitor.setLinkId(linkId);
             visitor.setStatDate(day);
             visitor.setVisitorId(visitorId);
-            visitorMapper.insert(visitor);
+            try {
+                visitorMapper.insert(visitor);
+            } catch (DataIntegrityViolationException exception) {
+                // 并发消费同一访客同日访问时命中唯一键冲突，幂等忽略并置为非首次访客，防止事务回滚与 UV 重复累加
+                firstVisitor = false;
+            }
         }
         probe.ifAvailable(StatsApplyProbe::beforeDailyAggregate);
         int uvDelta = firstVisitor ? 1 : 0;

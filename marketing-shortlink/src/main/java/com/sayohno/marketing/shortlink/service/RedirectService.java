@@ -58,22 +58,35 @@ public class RedirectService {
     }
 
     public Link resolve(String shortUri, String visitorId) {
-        return resolve(shortUri, visitorId, true);
+        return resolve(shortUri, visitorId, true, null, null);
     }
 
     public Link resolve(String shortUri, String visitorId, boolean record) {
+        return resolve(shortUri, visitorId, record, null, null);
+    }
+
+    /**
+     * 解析短链并按需异步记录访问事件：
+     * 1. 与 LinkDirectoryService.createLink 统一使用 PublicLinkAddress.base 域名解析策略，避免开启 trustForwarded 后出现 404；
+     * 2. 访问统计写入异常完全隔离，不影响正常 302 跳转。
+     */
+    public Link resolve(String shortUri, String visitorId, boolean record, String forwardedHost, String forwardedProto) {
         if (shortUri == null || !shortUri.matches("[0-9A-Za-z]{2,12}")) {
             throw new BizException(ErrorCode.NOT_FOUND, "短链不存在");
         }
-        String domain = PublicLinkAddress.host(properties.getShortlink().getPublicBaseUrl());
-        String full = domain + "/s/" + shortUri;
+        String base = PublicLinkAddress.base(
+                properties.getShortlink().getPublicBaseUrl(),
+                properties.getShortlink().isTrustForwarded(),
+                forwardedHost,
+                forwardedProto);
+        String full = PublicLinkAddress.full(base, shortUri);
         Link cached = readCache(full);
         if (cached != null) {
             ensureUsable(full, cached, true);
             if (record) recordVisit(cached, visitorId);
             return cached;
         }
-        Link link = load(full, domain, shortUri);
+        Link link = load(full);
         ensureUsable(full, link, false);
         rememberHit(full, link);
         if (record) recordVisit(link, visitorId);
@@ -112,13 +125,13 @@ public class RedirectService {
         }
     }
 
-    private Link load(String full, String domain, String shortUri) {
+    private Link load(String full) {
         if (!allowLookup(full)) {
             return null;
         }
+        // 按 full_short_url + del_time 精确查询，直接命中唯一索引 uk_link_full_del
         return linkMapper.selectOne(Wrappers.<Link>lambdaQuery()
-                .eq(Link::getDomain, domain)
-                .eq(Link::getShortUri, shortUri)
+                .eq(Link::getFullShortUrl, full)
                 .eq(Link::getDelTime, 0L));
     }
 
@@ -218,23 +231,24 @@ public class RedirectService {
     }
 
     private void recordVisit(Link link, String visitorId) {
-        if (link.getId() == null) {
+        if (link == null || link.getId() == null) {
             return;
         }
-        String eventId = UUID.randomUUID().toString().replace("-", "");
-        String cleaned = visitorId == null ? "" : visitorId.replaceAll("[^A-Za-z0-9_.:-]", "");
-        if (cleaned.isBlank()) {
-            cleaned = "anonymous";
-        }
-        String visitor = cleaned.substring(0, Math.min(64, cleaned.length()));
-        ObjectNode payload = objectMapper.createObjectNode();
-        payload.put("linkId", link.getId());
-        payload.put("visitorId", visitor);
-        payload.put("occurredAt", LocalDateTime.now().toString());
         try {
+            String eventId = UUID.randomUUID().toString().replace("-", "");
+            String cleaned = visitorId == null ? "" : visitorId.replaceAll("[^A-Za-z0-9_.:-]", "");
+            if (cleaned.isBlank()) {
+                cleaned = "anonymous";
+            }
+            String visitor = cleaned.substring(0, Math.min(64, cleaned.length()));
+            ObjectNode payload = objectMapper.createObjectNode();
+            payload.put("linkId", link.getId());
+            payload.put("visitorId", visitor);
+            payload.put("occurredAt", LocalDateTime.now().toString());
             transactionTemplate.executeWithoutResult(status -> outboxStore.append(eventId, VISIT_EVENT,
                     String.valueOf(link.getId()), payload.toString()));
-        } catch (RuntimeException exception) {
+        } catch (Exception exception) {
+            // 统计埋点写入失败仅记录错误日志，绝不阻断正常的 302 重定向跳转
             log.error("短链统计事件未写入，跳转继续。linkId={}", link.getId(), exception);
         }
     }
