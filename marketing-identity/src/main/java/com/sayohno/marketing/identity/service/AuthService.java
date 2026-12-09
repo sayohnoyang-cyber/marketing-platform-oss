@@ -34,8 +34,16 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.security.SecureRandom;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class AuthService {
@@ -123,7 +131,8 @@ public class AuthService {
         IamMerchant owned = merchantMapper.selectOne(Wrappers.<IamMerchant>lambdaQuery()
                 .eq(IamMerchant::getOwnerUserId, user.getId())
                 .eq(IamMerchant::getStatus, IamStatus.ENABLED));
-        Long merchantId = owned != null ? owned.getId() : memberships.isEmpty() ? null : memberships.get(0).getMerchantId();
+        // 登录默认工作空间仅允许选择已启用的商家，避免已停用商家的成员绕过校验
+        Long merchantId = owned != null ? owned.getId() : firstEnabledMerchantId(memberships);
         String storeCode = merchantId == null ? null : firstShopNumber(merchantId);
         return issueLogin(user, merchantId, storeCode);
     }
@@ -147,25 +156,28 @@ public class AuthService {
 
     public LoginResponse switchMerchant(String token, Long merchantId) {
         CurrentUser current = UserContext.require();
-        IamMerchantMember member = memberMapper.selectOne(Wrappers.<IamMerchantMember>lambdaQuery()
+        // 先校验目标商家处于启用状态，封堵已停用商家的成员切入漏洞
+        IamMerchant workspace = merchantMapper.selectById(merchantId);
+        if (workspace == null || !Integer.valueOf(IamStatus.ENABLED).equals(workspace.getStatus())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "不能访问这个工作空间");
+        }
+        boolean owner = current.getUserId().equals(workspace.getOwnerUserId());
+        IamMerchantMember member = owner ? null : memberMapper.selectOne(Wrappers.<IamMerchantMember>lambdaQuery()
                 .eq(IamMerchantMember::getUserId, current.getUserId())
                 .eq(IamMerchantMember::getMerchantId, merchantId)
                 .eq(IamMerchantMember::getStatus, IamStatus.ENABLED));
-        IamMerchant workspace = merchantMapper.selectById(merchantId);
-        boolean owner = workspace != null && Integer.valueOf(IamStatus.ENABLED).equals(workspace.getStatus())
-                && current.getUserId().equals(workspace.getOwnerUserId());
         if (!owner && (member == null || !UserRole.merchantRole(member.getRole()))) {
             throw new BizException(ErrorCode.FORBIDDEN, "不能访问这个工作空间");
         }
         IamUser user = userMapper.selectById(current.getUserId());
-        return issueLogin(token, user, merchantId, firstShopNumber(merchantId));
+        return issueContextSwitch(token, user, merchantId, firstShopNumber(merchantId));
     }
 
     public LoginResponse switchShop(String token, String storeCode) {
         IamShop shop = merchantAccessService.requireShop(storeCode);
         CurrentUser current = UserContext.require();
         IamUser user = userMapper.selectById(current.getUserId());
-        return issueLogin(token, user, current.getMerchantId(), shop.getStoreCode());
+        return issueContextSwitch(token, user, current.getMerchantId(), shop.getStoreCode());
     }
 
     public List<ShopView> listShops() {
@@ -192,8 +204,18 @@ public class AuthService {
         List<IamMerchantMember> members = memberMapper.selectList(Wrappers.<IamMerchantMember>lambdaQuery()
                 .eq(IamMerchantMember::getMerchantId, current.getMerchantId())
                 .orderByAsc(IamMerchantMember::getId));
+        if (members.isEmpty()) {
+            return List.of();
+        }
+        // 批量加载成员对应用户信息，消除循环 selectById 带来的 N+1 查询
+        Set<Long> userIds = members.stream()
+                .map(IamMerchantMember::getUserId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<Long, IamUser> userById = userIds.isEmpty() ? Map.of() : userMapper.selectBatchIds(userIds).stream()
+                .collect(Collectors.toMap(IamUser::getId, Function.identity(), (left, right) -> left));
         return members.stream().map(member -> {
-            IamUser user = userMapper.selectById(member.getUserId());
+            IamUser user = userById.get(member.getUserId());
             return MemberView.builder()
                     .userId(String.valueOf(member.getUserId()))
                     .username(user == null ? null : user.getUsername())
@@ -228,16 +250,40 @@ public class AuthService {
     }
 
     private LoginResponse issueLogin(IamUser user, Long merchantId, String storeCode) {
-        return issueLogin(newToken(), user, merchantId, storeCode);
+        long nowEpochSeconds = Instant.now().getEpochSecond();
+        return issueLogin(newToken(), user, merchantId, storeCode, nowEpochSeconds, properties.getSession().getTtl());
     }
 
-    private LoginResponse issueLogin(String token, IamUser user, Long merchantId, String storeCode) {
+    /**
+     * 切换商家或门店上下文时保留原会话的首次登录时间，严禁重置 12 小时绝对会话上限。
+     */
+    private LoginResponse issueContextSwitch(String token, IamUser user, Long merchantId, String storeCode) {
+        UserSession existing = token == null ? null : sessionStore.find(token).orElse(null);
+        long loginAt = existing != null && existing.getLoginAtEpochSeconds() > 0
+                ? existing.getLoginAtEpochSeconds()
+                : Instant.now().getEpochSecond();
+        Duration effectiveTtl = computeEffectiveTtl(loginAt);
+        if (effectiveTtl == null) {
+            if (token != null) {
+                sessionStore.delete(token);
+            }
+            throw new BizException(ErrorCode.UNAUTHORIZED);
+        }
+        return issueLogin(token, user, merchantId, storeCode, loginAt, effectiveTtl);
+    }
+
+    private LoginResponse issueLogin(String token,
+                                     IamUser user,
+                                     Long merchantId,
+                                     String storeCode,
+                                     long loginAtEpochSeconds,
+                                     Duration ttl) {
         UserSession session = new UserSession();
         session.setUserId(user.getId());
         session.setMerchantId(merchantId);
         session.setStoreCode(storeCode);
-        session.setLoginAtEpochSeconds(java.time.Instant.now().getEpochSecond());
-        sessionStore.save(token, session, properties.getSession().getTtl());
+        session.setLoginAtEpochSeconds(loginAtEpochSeconds);
+        sessionStore.save(token, session, ttl);
         CurrentUser current = contextLoader.load(session);
         return LoginResponse.builder()
                 .token(token)
@@ -250,21 +296,70 @@ public class AuthService {
                 .build();
     }
 
+    private Duration computeEffectiveTtl(long loginAtEpochSeconds) {
+        Duration ttl = properties.getSession().getTtl();
+        Duration maxLifetime = properties.getSession().getMaxLifetime();
+        if (loginAtEpochSeconds <= 0 || maxLifetime == null || maxLifetime.isZero() || maxLifetime.isNegative()) {
+            return ttl;
+        }
+        long elapsedSeconds = Math.max(0L, Instant.now().getEpochSecond() - loginAtEpochSeconds);
+        Duration remaining = maxLifetime.minusSeconds(elapsedSeconds);
+        if (remaining.isZero() || remaining.isNegative()) {
+            return null;
+        }
+        return remaining.compareTo(ttl) < 0 ? remaining : ttl;
+    }
+
     private List<MembershipView> membershipViews(Long userId) {
         List<MembershipView> views = new java.util.ArrayList<>();
         IamMerchant owned = merchantMapper.selectOne(Wrappers.<IamMerchant>lambdaQuery()
                 .eq(IamMerchant::getOwnerUserId, userId).eq(IamMerchant::getStatus, IamStatus.ENABLED));
         if (owned != null) views.add(MembershipView.builder().merchantId(String.valueOf(owned.getId()))
                 .merchantName(owned.getName()).role(UserRole.OWNER).build());
-        views.addAll(activeMemberships(userId).stream().map(member -> {
-            IamMerchant merchant = merchantMapper.selectById(member.getMerchantId());
-            return MembershipView.builder()
+        List<IamMerchantMember> members = activeMemberships(userId);
+        if (members.isEmpty()) {
+            return views;
+        }
+        // 批量查询关联商家并过滤已停用商家，同时消除循环 selectById 的 N+1 查询
+        Map<Long, IamMerchant> enabledMerchants = loadEnabledMerchants(members);
+        for (IamMerchantMember member : members) {
+            IamMerchant merchant = enabledMerchants.get(member.getMerchantId());
+            if (merchant == null) {
+                continue;
+            }
+            views.add(MembershipView.builder()
                     .merchantId(String.valueOf(member.getMerchantId()))
-                    .merchantName(merchant == null ? null : merchant.getName())
+                    .merchantName(merchant.getName())
                     .role(member.getRole())
-                    .build();
-        }).toList());
+                    .build());
+        }
         return views;
+    }
+
+    private Long firstEnabledMerchantId(List<IamMerchantMember> memberships) {
+        if (memberships.isEmpty()) {
+            return null;
+        }
+        Map<Long, IamMerchant> enabledMerchants = loadEnabledMerchants(memberships);
+        for (IamMerchantMember member : memberships) {
+            if (enabledMerchants.containsKey(member.getMerchantId())) {
+                return member.getMerchantId();
+            }
+        }
+        return null;
+    }
+
+    private Map<Long, IamMerchant> loadEnabledMerchants(List<IamMerchantMember> memberships) {
+        Set<Long> merchantIds = memberships.stream()
+                .map(IamMerchantMember::getMerchantId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (merchantIds.isEmpty()) {
+            return Map.of();
+        }
+        return merchantMapper.selectBatchIds(merchantIds).stream()
+                .filter(merchant -> merchant != null && Integer.valueOf(IamStatus.ENABLED).equals(merchant.getStatus()))
+                .collect(Collectors.toMap(IamMerchant::getId, Function.identity(), (left, right) -> left));
     }
 
     private List<IamMerchantMember> activeMemberships(Long userId) {

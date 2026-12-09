@@ -9,4 +9,9 @@ public final class IdentityRedisKeys {
     public static String session(String token) {
         return RedisKeyPolicy.require("identity:session:" + token);
     }
+
+    /** 登录/注册防爆破限流计数键。 */
+    public static String authRateLimit(String action, String clientKey, long windowBucket) {
+        return RedisKeyPolicy.require("identity:ratelimit:" + action + ":" + clientKey + ":" + windowBucket);
+    }
 }

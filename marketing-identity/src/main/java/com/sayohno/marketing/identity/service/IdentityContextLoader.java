@@ -72,18 +72,20 @@ public class IdentityContextLoader {
         Long merchantId = null;
         if (session.getMerchantId() != null) {
             var workspace = merchantMapper.selectById(session.getMerchantId());
-            if (workspace != null && Integer.valueOf(IamStatus.ENABLED).equals(workspace.getStatus())
-                    && user.getId().equals(workspace.getOwnerUserId())) {
-                merchantId = workspace.getId();
-                roles.add(UserRole.OWNER);
-            }
-            IamMerchantMember member = memberMapper.selectOne(Wrappers.<IamMerchantMember>lambdaQuery()
-                    .eq(IamMerchantMember::getMerchantId, session.getMerchantId())
-                    .eq(IamMerchantMember::getUserId, user.getId())
-                    .eq(IamMerchantMember::getStatus, IamStatus.ENABLED));
-            if (member != null && UserRole.merchantRole(member.getRole())) {
-                merchantId = member.getMerchantId();
-                roles.add(member.getRole());
+            // 强制校验所属商家处于启用状态，防止已停用商家的成员继续携带商家角色操作
+            if (workspace != null && Integer.valueOf(IamStatus.ENABLED).equals(workspace.getStatus())) {
+                if (user.getId().equals(workspace.getOwnerUserId())) {
+                    merchantId = workspace.getId();
+                    roles.add(UserRole.OWNER);
+                }
+                IamMerchantMember member = memberMapper.selectOne(Wrappers.<IamMerchantMember>lambdaQuery()
+                        .eq(IamMerchantMember::getMerchantId, session.getMerchantId())
+                        .eq(IamMerchantMember::getUserId, user.getId())
+                        .eq(IamMerchantMember::getStatus, IamStatus.ENABLED));
+                if (member != null && UserRole.merchantRole(member.getRole())) {
+                    merchantId = member.getMerchantId();
+                    roles.add(member.getRole());
+                }
             }
         }
         String storeCode = null;
