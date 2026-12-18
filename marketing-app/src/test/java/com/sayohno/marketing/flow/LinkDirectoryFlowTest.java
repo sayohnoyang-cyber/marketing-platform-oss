@@ -134,6 +134,13 @@ class LinkDirectoryFlowTest {
         var user = register("USER");
         mvc.perform(get("/api/merchant/link-directory").header("Authorization", "Bearer " + user.path("token").asText()))
                 .andExpect(status().isForbidden());
+
+        // 更新短链未传 validDate 时应保留原有效期，不被意外清空
+        as(owner);
+        LocalDateTime originalValidDate = plain.getValidDate();
+        var updatedPlain = links.updateLink(plain.getId(), "https://example.com/offer-v2", null, null);
+        assertEquals(originalValidDate.truncatedTo(java.time.temporal.ChronoUnit.SECONDS),
+                updatedPlain.getValidDate().truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
     }
 
     private void log(long link, String visitor) {

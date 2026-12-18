@@ -7,9 +7,11 @@ import com.sayohno.marketing.common.exception.BizException;
 import com.sayohno.marketing.common.result.ErrorCode;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -23,6 +25,12 @@ public class LoginAttemptLimiter {
     static final int MAX_ATTEMPTS = 10;
     private static final Duration WINDOW = Duration.ofMinutes(15);
     private static final String KEY_PREFIX = "identity:login:fail:";
+    private static final DefaultRedisScript<Long> INCREMENT_EXPIRE_SCRIPT = new DefaultRedisScript<>(
+            "local c = redis.call('INCR', KEYS[1]) "
+                    + "if c == 1 or redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1])) end "
+                    + "return c",
+            Long.class
+    );
 
     private final ObjectProvider<StringRedisTemplate> redisProvider;
     private final MarketingProperties properties;
@@ -60,10 +68,8 @@ public class LoginAttemptLimiter {
         StringRedisTemplate redis = activeRedis();
         if (redis != null) {
             String redisKey = KEY_PREFIX + key;
-            Long count = redis.opsForValue().increment(redisKey);
-            if (count != null && count == 1L) {
-                redis.expire(redisKey, WINDOW);
-            }
+            // 原子执行 INCR + 首次设 EXPIRE，避免进程在两步之间宕机导致无 TTL 永久锁号。
+            redis.execute(INCREMENT_EXPIRE_SCRIPT, List.of(redisKey), Long.toString(WINDOW.getSeconds()));
             return;
         }
         AtomicInteger counter = localFailures.get(key, ignored -> new AtomicInteger());

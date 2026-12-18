@@ -92,6 +92,12 @@ public class IdentityContextLoader {
         if (session == null || session.getUserId() == null) {
             return null;
         }
+        // 无论是否命中本地角色缓存，均先实时校验账号启用状态，防止停用账号在缓存 TTL 内被放行。
+        IamUser user = userMapper.selectById(session.getUserId());
+        if (user == null || user.getStatus() == null || user.getStatus() != IamStatus.ENABLED) {
+            evictUserLocally(session.getUserId());
+            return null;
+        }
         // 即使角色缓存命中，也要先确认工作空间仍启用；停用后只保留普通用户身份。
         IamMerchant workspace = session.getMerchantId() == null ? null : merchantMapper.selectById(session.getMerchantId());
         if (workspace != null && !Integer.valueOf(IamStatus.ENABLED).equals(workspace.getStatus())) {
@@ -106,7 +112,7 @@ public class IdentityContextLoader {
                 return cached;
             }
         }
-        CurrentUser loaded = loadFromDatabase(session, workspace);
+        CurrentUser loaded = loadFromDatabase(user, session, workspace);
         if (ttlNanos > 0 && loaded != null) {
             cache.put(cacheKey, loaded);
         }
@@ -153,11 +159,7 @@ public class IdentityContextLoader {
         }
     }
 
-    private CurrentUser loadFromDatabase(UserSession session, IamMerchant workspace) {
-        IamUser user = userMapper.selectById(session.getUserId());
-        if (user == null || user.getStatus() == null || user.getStatus() != IamStatus.ENABLED) {
-            return null;
-        }
+    private CurrentUser loadFromDatabase(IamUser user, UserSession session, IamMerchant workspace) {
         Set<String> roles = new LinkedHashSet<>();
         roles.add(UserRole.USER);
         Long merchantId = null;

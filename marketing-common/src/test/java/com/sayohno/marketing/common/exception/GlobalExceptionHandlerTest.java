@@ -1,5 +1,6 @@
 package com.sayohno.marketing.common.exception;
 
+import com.sayohno.marketing.common.result.ErrorCode;
 import com.sayohno.marketing.common.result.Result;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -32,5 +33,7 @@ class GlobalExceptionHandlerTest {
         ResponseEntity<Result<Void>> method = handler.handleMethodNotSupported(
                 new HttpRequestMethodNotSupportedException("DELETE"));
         assertEquals(HttpStatus.METHOD_NOT_ALLOWED, method.getStatusCode());
+
+        assertEquals(HttpStatus.FORBIDDEN, GlobalExceptionHandler.statusOf(ErrorCode.DISABLED));
     }
 }

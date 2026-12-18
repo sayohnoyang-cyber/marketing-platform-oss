@@ -23,7 +23,7 @@ public interface DistributedLockMapper extends BaseMapper<DistributedLockEntity>
     @Update("""
             UPDATE infra_distributed_lock
             SET owner_id = #{ownerId}, lease_until = #{leaseUntil}, update_time = #{now}
-            WHERE lock_name = #{lockName} AND lease_until < #{now}
+            WHERE lock_name = #{lockName} AND lease_until <= #{now}
             """)
     int tryAcquire(@Param("lockName") String lockName,
                    @Param("ownerId") String ownerId,

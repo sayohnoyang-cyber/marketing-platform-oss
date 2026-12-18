@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -115,13 +116,19 @@ class DistributedLockAndRetentionTest {
 
             assertEquals(user.getUsername(), contextLoader.load(session).getUsername());
 
-            // 数据库停用账号，未失效缓存前仍命中 Caffeine
+            // 账号启用态下修改用户名，未失效缓存前仍命中 Caffeine 缓存
+            String renamed = user.getUsername() + "_v2";
+            user.setUsername(renamed);
+            userMapper.updateById(user);
+            assertNotEquals(renamed, contextLoader.load(session).getUsername());
+
+            // 收到广播失效后回源查库，立刻感知最新用户名
+            contextLoader.handleInvalidation("u:" + user.getId());
+            assertEquals(renamed, contextLoader.load(session).getUsername());
+
+            // 数据库停用账号后，即便未发失效广播也必须立刻拦截返回 null
             user.setStatus(IamStatus.DISABLED);
             userMapper.updateById(user);
-            assertEquals(user.getUsername(), contextLoader.load(session).getUsername());
-
-            // 收到广播或主动失效后回源查库，立刻感知账号已停用
-            contextLoader.handleInvalidation("u:" + user.getId());
             assertNull(contextLoader.load(session));
         } finally {
             properties.getSession().setContextCacheTtl(original);

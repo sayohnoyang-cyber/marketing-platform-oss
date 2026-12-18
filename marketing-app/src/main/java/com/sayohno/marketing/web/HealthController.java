@@ -5,6 +5,8 @@ import com.sayohno.marketing.common.outbox.OutboxEventMapper;
 import com.sayohno.marketing.common.result.ErrorCode;
 import com.sayohno.marketing.common.result.Result;
 import com.sayohno.marketing.common.result.Results;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -25,6 +27,7 @@ import java.util.Map;
  */
 @RestController
 public class HealthController {
+    private static final Logger log = LoggerFactory.getLogger(HealthController.class);
     private final DataSource dataSource;
     private final ObjectProvider<StringRedisTemplate> redisProvider;
     private final OutboxEventMapper outboxMapper;
@@ -78,8 +81,9 @@ public class HealthController {
             statement.execute("SELECT 1");
             status.put("status", "UP");
         } catch (Exception exception) {
+            log.warn("数据库健康探活失败", exception);
             status.put("status", "DOWN");
-            status.put("error", safeMessage(exception));
+            status.put("summary", "数据库连接不可用");
         }
         return status;
     }
@@ -93,7 +97,7 @@ public class HealthController {
         StringRedisTemplate redis = redisProvider == null ? null : redisProvider.getIfAvailable();
         if (redis == null) {
             status.put("status", "DOWN");
-            status.put("error", "StringRedisTemplate 未装配");
+            status.put("summary", "缓存组件未就绪");
             return status;
         }
         try {
@@ -101,12 +105,14 @@ public class HealthController {
             if ("PONG".equalsIgnoreCase(pong)) {
                 status.put("status", "UP");
             } else {
+                log.warn("Redis 健康探活返回非预期响应: {}", pong);
                 status.put("status", "DOWN");
-                status.put("error", "Redis PING 响应异常: " + pong);
+                status.put("summary", "缓存响应异常");
             }
         } catch (Exception exception) {
+            log.warn("Redis 健康探活失败", exception);
             status.put("status", "DOWN");
-            status.put("error", safeMessage(exception));
+            status.put("summary", "缓存连接不可用");
         }
         return status;
     }
@@ -118,13 +124,10 @@ public class HealthController {
             status.put("pending", outboxMapper.countPending());
             status.put("dead", outboxMapper.countDead());
         } catch (Exception exception) {
+            log.warn("Outbox 状态查询失败", exception);
             status.put("status", "UNKNOWN");
-            status.put("error", safeMessage(exception));
+            status.put("summary", "异步事件状态暂不可用");
         }
         return status;
-    }
-
-    private static String safeMessage(Exception exception) {
-        return exception.getMessage() == null ? exception.getClass().getSimpleName() : exception.getMessage();
     }
 }

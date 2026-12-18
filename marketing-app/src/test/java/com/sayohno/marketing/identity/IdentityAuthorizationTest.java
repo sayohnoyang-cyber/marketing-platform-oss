@@ -275,6 +275,60 @@ class IdentityAuthorizationTest {
                 .andExpect(jsonPath("$.code").value("A000008"));
     }
 
+    @Test
+    void workspaceRegistersOwnerMemberDisabledUserBypassIsBlockedAndChangePasswordIsRateLimited() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String wsUser = "wso_" + suffix;
+        MvcResult regResult = mockMvc.perform(post("/api/identity/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + wsUser + "\",\"password\":\"password123\",\"registerType\":\"WORKSPACE\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.memberships.length()").value(1))
+                .andReturn();
+        Login owner = readLogin(regResult);
+
+        // WORKSPACE 注册同步写入成员表，listMembers 可看到 OWNER
+        mockMvc.perform(get("/api/merchant/members").header("Authorization", "Bearer " + owner.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].username").value(wsUser))
+                .andExpect(jsonPath("$.data[0].role").value("OWNER"));
+
+        // 改密接口连续 10 次错误旧密码后应触发 429 防爆破限流
+        for (int i = 0; i < 10; i++) {
+            mockMvc.perform(post("/api/identity/password")
+                            .header("Authorization", "Bearer " + owner.token())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"oldPassword\":\"wrongOld_" + i + "\",\"newPassword\":\"newPassword123\"}"))
+                    .andExpect(status().isBadRequest());
+        }
+        mockMvc.perform(post("/api/identity/password")
+                        .header("Authorization", "Bearer " + owner.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldPassword\":\"password123\",\"newPassword\":\"newPassword123\"}"))
+                .andExpect(status().isTooManyRequests());
+
+        // 开启本地角色缓存时停用账号依然立即失效，不被缓存放行
+        Duration previous = properties.getSession().getContextCacheTtl();
+        try {
+            properties.getSession().setContextCacheTtl(Duration.ofMinutes(1));
+            mockMvc.perform(get("/api/identity/me").header("Authorization", "Bearer " + owner.token()))
+                    .andExpect(status().isOk());
+            userMapper.update(null, Wrappers.<IamUser>lambdaUpdate()
+                    .eq(IamUser::getId, Long.parseLong(owner.userId()))
+                    .set(IamUser::getStatus, IamStatus.DISABLED));
+            mockMvc.perform(get("/api/identity/me").header("Authorization", "Bearer " + owner.token()))
+                    .andExpect(status().isUnauthorized());
+            // 停用账号登录应返回 403 Forbidden（ErrorCode.DISABLED）
+            mockMvc.perform(post("/api/identity/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"username\":\"" + wsUser + "\",\"password\":\"password123\"}"))
+                    .andExpect(status().isForbidden());
+        } finally {
+            properties.getSession().setContextCacheTtl(previous);
+        }
+    }
+
     private Login register(String username, String type, String merchantName) throws Exception {
         String body = merchantName == null
                 ? "{\"username\":\"" + username + "\",\"password\":\"password123\",\"registerType\":\"" + type + "\"}"

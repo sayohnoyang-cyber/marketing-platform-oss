@@ -177,7 +177,9 @@ public class LinkDirectoryService {
             validateOrigin(originUrl);
             link.setOriginUrl(originUrl.trim());
         }
-        link.setValidDate(validDate);
+        if (validDate != null) {
+            link.setValidDate(validDate);
+        }
         if (enableStatus != null) {
             if (enableStatus != 0 && enableStatus != 1) {
                 throw new BizException(ErrorCode.VALIDATION, "启用状态只能是 0 或 1");
@@ -355,6 +357,10 @@ public class LinkDirectoryService {
             throw new BizException(ErrorCode.VALIDATION, "原始链接不允许包含认证信息");
         }
         if (matchesConfiguredPublicBase(uri)) {
+            String path = uri.getPath();
+            if (path != null && (path.equals("/s") || path.startsWith("/s/"))) {
+                throw new BizException(ErrorCode.VALIDATION, "原始链接不允许指向本站短链，防止重定向循环");
+            }
             return;
         }
         if (isPrivateOrLoopbackHost(host)) {

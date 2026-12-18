@@ -40,7 +40,8 @@ class SimpleWorkspaceFlowTest {
         assertFalse(workspace.isBlank());
         assertTrue(account.path("storeCode").isNull());
         assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM iam_shop WHERE merchant_id=?", Integer.class, workspace));
-        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM iam_merchant_member WHERE merchant_id=?", Integer.class, workspace));
+        // WORKSPACE 注册同步写入 OWNER 成员记录，消除双轨归属割裂
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM iam_merchant_member WHERE merchant_id=?", Integer.class, workspace));
         assertEquals(account.path("userId").asText(), db.queryForObject("SELECT owner_user_id FROM iam_merchant WHERE id=?", String.class, workspace));
         JsonNode login = postData("/api/identity/login", null, Map.of("username", username, "password", "password123"));
         assertEquals(workspace, login.path("merchantId").asText());

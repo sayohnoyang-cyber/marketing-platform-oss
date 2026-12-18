@@ -110,6 +110,8 @@ public class AuthService {
                 workspace.setOwnerUserId(user.getId());
                 workspace.setStatus(IamStatus.ENABLED);
                 merchantMapper.insert(workspace);
+                // 同步写入成员表，消除 WORKSPACE 与 MERCHANT 双轨归属割裂导致 listMembers 漏掉 OWNER 的问题。
+                insertMember(workspace.getId(), user.getId(), UserRole.OWNER);
                 merchantId = workspace.getId();
             } else if (request.getRegisterType() == RegisterType.MERCHANT) {
                 IamMerchant merchant = new IamMerchant();
@@ -171,8 +173,18 @@ public class AuthService {
         if (user == null || user.getStatus() == null || user.getStatus() != IamStatus.ENABLED) {
             throw new BizException(ErrorCode.UNAUTHORIZED, "账号不可用");
         }
+        String limitKey = "pwd:" + user.getUsername();
+        if (loginAttemptLimiter != null) {
+            loginAttemptLimiter.assertAllowed(limitKey);
+        }
         if (!passwordEncoder.matches(request.getOldPassword(), user.getPasswordHash())) {
+            if (loginAttemptLimiter != null) {
+                loginAttemptLimiter.recordFailure(limitKey);
+            }
             throw new BizException(ErrorCode.VALIDATION, "当前密码不正确");
+        }
+        if (loginAttemptLimiter != null) {
+            loginAttemptLimiter.clear(limitKey);
         }
         if (passwordEncoder.matches(request.getNewPassword(), user.getPasswordHash())) {
             throw new BizException(ErrorCode.VALIDATION, "新密码不能与当前密码相同");
@@ -330,24 +342,36 @@ public class AuthService {
 
     private List<MembershipView> membershipViews(Long userId) {
         List<MembershipView> views = new java.util.ArrayList<>();
+        java.util.Set<Long> seenMerchantIds = new java.util.HashSet<>();
         IamMerchant owned = merchantMapper.selectOne(Wrappers.<IamMerchant>lambdaQuery()
                 .eq(IamMerchant::getOwnerUserId, userId).eq(IamMerchant::getStatus, IamStatus.ENABLED));
-        if (owned != null) views.add(MembershipView.builder().merchantId(String.valueOf(owned.getId()))
-                .merchantName(owned.getName()).role(UserRole.OWNER).build());
+        if (owned != null && seenMerchantIds.add(owned.getId())) {
+            views.add(MembershipView.builder().merchantId(String.valueOf(owned.getId()))
+                    .merchantName(owned.getName()).role(UserRole.OWNER).build());
+        }
         List<IamMerchantMember> memberships = memberMapper.activeMemberships(userId);
         if (!memberships.isEmpty()) {
-            // 批量加载成员关联的工作空间名称，避免循环单条查询 N+1
-            List<Long> merchantIds = memberships.stream().map(IamMerchantMember::getMerchantId).distinct().toList();
-            java.util.Map<Long, IamMerchant> merchantMap = merchantMapper.selectBatchIds(merchantIds).stream()
-                    .collect(java.util.stream.Collectors.toMap(IamMerchant::getId, item -> item, (left, right) -> left));
-            views.addAll(memberships.stream().map(member -> {
-                IamMerchant merchant = merchantMap.get(member.getMerchantId());
-                return MembershipView.builder()
-                        .merchantId(String.valueOf(member.getMerchantId()))
-                        .merchantName(merchant == null ? null : merchant.getName())
-                        .role(member.getRole())
-                        .build();
-            }).toList());
+            // 批量加载成员关联的工作空间名称，避免循环单条查询 N+1，并按工作空间去重。
+            List<Long> merchantIds = memberships.stream()
+                    .map(IamMerchantMember::getMerchantId)
+                    .filter(id -> !seenMerchantIds.contains(id))
+                    .distinct()
+                    .toList();
+            if (!merchantIds.isEmpty()) {
+                java.util.Map<Long, IamMerchant> merchantMap = merchantMapper.selectBatchIds(merchantIds).stream()
+                        .collect(java.util.stream.Collectors.toMap(IamMerchant::getId, item -> item, (left, right) -> left));
+                for (IamMerchantMember member : memberships) {
+                    if (!seenMerchantIds.add(member.getMerchantId())) {
+                        continue;
+                    }
+                    IamMerchant merchant = merchantMap.get(member.getMerchantId());
+                    views.add(MembershipView.builder()
+                            .merchantId(String.valueOf(member.getMerchantId()))
+                            .merchantName(merchant == null ? null : merchant.getName())
+                            .role(member.getRole())
+                            .build());
+                }
+            }
         }
         return views;
     }

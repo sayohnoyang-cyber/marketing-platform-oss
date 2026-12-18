@@ -1,9 +1,11 @@
 package com.sayohno.marketing.common.lock;
 
+import com.sayohno.marketing.common.config.MarketingProperties;
 import com.sayohno.marketing.common.redis.RedisKeyPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -31,10 +33,19 @@ public class CompositeDistributedLock implements DistributedLock {
 
     private final ObjectProvider<StringRedisTemplate> redisProvider;
     private final DistributedLockMapper lockMapper;
+    private final MarketingProperties properties;
 
     public CompositeDistributedLock(ObjectProvider<StringRedisTemplate> redisProvider, DistributedLockMapper lockMapper) {
+        this(redisProvider, lockMapper, null);
+    }
+
+    @Autowired
+    public CompositeDistributedLock(ObjectProvider<StringRedisTemplate> redisProvider,
+                                    DistributedLockMapper lockMapper,
+                                    MarketingProperties properties) {
         this.redisProvider = redisProvider;
         this.lockMapper = lockMapper;
+        this.properties = properties;
     }
 
     @Override
@@ -51,7 +62,8 @@ public class CompositeDistributedLock implements DistributedLock {
             throw new IllegalArgumentException("分布式锁名称与租约时长必须合法");
         }
         String ownerId = UUID.randomUUID().toString().replace("-", "");
-        StringRedisTemplate redis = redisProvider == null ? null : redisProvider.getIfAvailable();
+        boolean redisEnabled = properties == null || properties.getRedis().isEnabled();
+        StringRedisTemplate redis = (!redisEnabled || redisProvider == null) ? null : redisProvider.getIfAvailable();
         if (redis != null) {
             String key = RedisKeyPolicy.require("infra:lock:" + lockName);
             Boolean acquired;

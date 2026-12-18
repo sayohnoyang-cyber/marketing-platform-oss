@@ -36,6 +36,8 @@ public class GrantBatchService {
     private static final Logger log = LoggerFactory.getLogger(GrantBatchService.class);
     /** 批量更新进度与续租的步长，避免每行都查一次全表 COUNT(*) 造成 O(N²) 查询风暴。 */
     private static final int PROGRESS_FLUSH_INTERVAL = 50;
+    /** 单批次发券文件最大允许解析行数上限，防止超大表格耗尽内存或阻塞发券线程池。 */
+    static final int MAX_BATCH_ROWS = 50_000;
 
     private final GrantBatchMapper taskMapper;
     private final GrantBatchErrorMapper failMapper;
@@ -326,7 +328,9 @@ public class GrantBatchService {
             EasyExcel.read(new ByteArrayInputStream(file), BatchUserRow.class, new ReadListener<BatchUserRow>() {
                 @Override
                 public void invoke(BatchUserRow data, AnalysisContext context) {
-                    count.incrementAndGet();
+                    if (count.incrementAndGet() > MAX_BATCH_ROWS) {
+                        throw new BizException(ErrorCode.VALIDATION, "单次批量发券文件最多支持 " + MAX_BATCH_ROWS + " 行，请拆分后上传");
+                    }
                 }
 
                 @Override
@@ -334,7 +338,12 @@ public class GrantBatchService {
                 }
             }).sheet().doRead();
             return count.get();
+        } catch (BizException exception) {
+            throw exception;
         } catch (Exception exception) {
+            if (exception.getCause() instanceof BizException biz) {
+                throw biz;
+            }
             throw new BizException(ErrorCode.VALIDATION, "无法解析发券文件");
         }
     }

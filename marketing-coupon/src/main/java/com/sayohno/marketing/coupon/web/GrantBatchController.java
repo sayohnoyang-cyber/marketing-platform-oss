@@ -1,5 +1,7 @@
 package com.sayohno.marketing.coupon.web;
 
+import com.sayohno.marketing.common.exception.BizException;
+import com.sayohno.marketing.common.result.ErrorCode;
 import com.sayohno.marketing.common.result.Result;
 import com.sayohno.marketing.common.result.Results;
 import com.sayohno.marketing.coupon.dao.entity.GrantBatch;
@@ -17,13 +19,15 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDateTime;
-
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @RestController
 @RequestMapping("/api/merchant/grant-batches")
 public class GrantBatchController {
+    private static final Set<String> ALLOWED_EXTENSIONS = Set.of(".xlsx", ".xls", ".csv");
     private final GrantBatchService taskService;
 
     public GrantBatchController(GrantBatchService taskService) {
@@ -34,8 +38,20 @@ public class GrantBatchController {
     public Result<Map<String, Object>> create(@RequestParam long planId,
                                               @RequestParam("file") MultipartFile file,
                                               @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime runAt) throws Exception {
+        validateFileExtension(file == null ? null : file.getOriginalFilename());
         GrantBatch task = taskService.create(planId, file.getBytes(), file.getOriginalFilename(), runAt);
         return Results.success(view(task));
+    }
+
+    static void validateFileExtension(String filename) {
+        if (filename == null || filename.isBlank()) {
+            throw new BizException(ErrorCode.VALIDATION, "发券文件名不能为空，仅支持 .xlsx/.xls/.csv 文件");
+        }
+        String lower = filename.trim().toLowerCase(Locale.ROOT);
+        boolean matched = ALLOWED_EXTENSIONS.stream().anyMatch(lower::endsWith);
+        if (!matched) {
+            throw new BizException(ErrorCode.VALIDATION, "仅支持上传 .xlsx、.xls 或 .csv 格式的发券文件");
+        }
     }
 
     @GetMapping

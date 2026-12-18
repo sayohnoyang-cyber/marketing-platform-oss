@@ -38,5 +38,7 @@ class ShortLinkSecurityAndQueryMergeTest {
         assertThrows(BizException.class, () -> service.validateOrigin("http://10.0.0.1/secret"));
         assertThrows(BizException.class, () -> service.validateOrigin("https://user:pass@example.com/path"));
         assertThrows(BizException.class, () -> service.validateOrigin("https://example.com/has space"));
+        // 禁止短链目标指向本站 /s/ 短链路径，防止重定向死循环
+        assertThrows(BizException.class, () -> service.validateOrigin("http://127.0.0.1:9100/s/abc123"));
     }
 }

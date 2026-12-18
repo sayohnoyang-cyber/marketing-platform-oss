@@ -101,7 +101,7 @@ public class GlobalExceptionHandler {
     static HttpStatus statusOf(ErrorCode errorCode) {
         return switch (errorCode) {
             case UNAUTHORIZED, BAD_CREDENTIAL -> HttpStatus.UNAUTHORIZED;
-            case FORBIDDEN -> HttpStatus.FORBIDDEN;
+            case FORBIDDEN, DISABLED -> HttpStatus.FORBIDDEN;
             case NOT_FOUND -> HttpStatus.NOT_FOUND;
             case CONFLICT -> HttpStatus.CONFLICT;
             case RATE_LIMITED -> HttpStatus.TOO_MANY_REQUESTS;
