@@ -1,5 +1,7 @@
 package com.sayohno.marketing.support;
 
+import com.sayohno.marketing.common.exception.BizException;
+import com.sayohno.marketing.common.result.ErrorCode;
 import com.sayohno.marketing.coupon.stock.OfferStockGateway;
 import com.sayohno.marketing.coupon.stock.HoldMark;
 import com.sayohno.marketing.coupon.stock.StockDecision;
@@ -157,7 +159,7 @@ public class MemoryOfferStockGateway implements OfferStockGateway {
             return;
         }
         if (state.stock < delta) {
-            throw new IllegalStateException("投放缓存库存不足");
+            throw new BizException(ErrorCode.CONFLICT, "投放缓存库存不足，不能减少");
         }
         state.stock -= delta;
     }

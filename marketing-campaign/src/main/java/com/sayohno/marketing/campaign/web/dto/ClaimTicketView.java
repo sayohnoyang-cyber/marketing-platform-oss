@@ -12,7 +12,8 @@ public record ClaimTicketView(
         String requestId,
         String status,
         Long voucherId,
-        IssuedVoucher coupon
+        IssuedVoucher coupon,
+        String failureReason
 ) {
     public Map<String, Object> toMap() {
         Map<String, Object> body = new LinkedHashMap<>();
@@ -20,6 +21,7 @@ public record ClaimTicketView(
         body.put("status", status);
         body.put("voucherId", voucherId);
         body.put("coupon", coupon);
+        body.put("failureReason", failureReason);
         return body;
     }
 }

@@ -3,6 +3,7 @@ package com.sayohno.marketing.coupon.service;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sayohno.marketing.common.exception.BizException;
 import com.sayohno.marketing.common.result.ErrorCode;
+import com.sayohno.marketing.common.tx.TransactionHooks;
 import com.sayohno.marketing.coupon.dao.entity.ClaimTicket;
 import com.sayohno.marketing.coupon.dao.entity.OfferInventory;
 import com.sayohno.marketing.coupon.dao.entity.OfferInventoryCommand;
@@ -19,11 +20,14 @@ import com.sayohno.marketing.coupon.stock.OfferStockGateway;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 @Service
 public class OfferInventoryService {
@@ -137,7 +141,7 @@ public class OfferInventoryService {
         if (templateMapper.decrementStock(templateId, quantity, LocalDateTime.now()) != 1) {
             throw new BizException(ErrorCode.VALIDATION, "可投放数量不足");
         }
-        stockGateway.invalidatePlanStock(templateId);
+        TransactionHooks.afterCommit(() -> stockGateway.invalidatePlanStock(templateId));
         OfferInventory created = new OfferInventory();
         created.setActivityId(activityId);
         created.setPlanId(templateId);
@@ -209,19 +213,27 @@ public class OfferInventoryService {
             if (allocationMapper.addQuantity(inventoryId, delta, allocation.getQuantity(), LocalDateTime.now()) != 1) {
                 throw new BizException(ErrorCode.CONFLICT, "投放数量已变化，请重试");
             }
-            stockGateway.invalidatePlanStock(planId);
-            afterCommit(() -> stockGateway.increaseAllocationIfPresent(planId, inventoryId, delta));
+            TransactionHooks.afterCommit(() -> {
+                stockGateway.invalidatePlanStock(planId);
+                stockGateway.increaseAllocationIfPresent(planId, inventoryId, delta);
+            });
         } else if (delta < 0) {
             if (!allowReduce) {
                 throw new BizException(ErrorCode.CONFLICT, "开场后不能减少投放");
             }
             int reduce = -delta;
+            int inFlight = countInFlightReserved(inventoryId);
+            if (allocation.getQuantity() - allocation.getClaimedCount() - inFlight < reduce) {
+                throw new BizException(ErrorCode.VALIDATION, "减少后的投放不能少于已领取及在途预扣数量");
+            }
+            // 先在事务内扣减 Redis 缓存（不足则立即抛错阻止 DB 退库），并在 DB 回滚时自动补回缓存，避免双写不一致。
+            stockGateway.decreaseAllocationIfPresent(planId, inventoryId, reduce);
+            TransactionHooks.afterRollback(() -> stockGateway.increaseAllocationIfPresent(planId, inventoryId, reduce));
             if (allocationMapper.reduceQuantity(inventoryId, reduce, allocation.getQuantity(), LocalDateTime.now()) != 1) {
                 throw new BizException(ErrorCode.VALIDATION, "减少后的投放不能少于已领取数量");
             }
             templateMapper.returnUnallocated(planId, reduce, LocalDateTime.now());
-            stockGateway.invalidatePlanStock(planId);
-            afterCommit(() -> stockGateway.decreaseAllocationIfPresent(planId, inventoryId, reduce));
+            TransactionHooks.afterCommit(() -> stockGateway.invalidatePlanStock(planId));
         }
         return allocationMapper.selectById(inventoryId);
     }
@@ -236,30 +248,25 @@ public class OfferInventoryService {
         if (allocation.getStatus() == InventoryStatus.FROZEN) {
             return allocation;
         }
-        int unclaimed = Math.max(0, allocation.getQuantity() - allocation.getClaimedCount());
+        int inFlight = countInFlightReserved(inventoryId);
+        int unclaimed = Math.max(0, allocation.getQuantity() - allocation.getClaimedCount() - inFlight);
         if (allocationMapper.freeze(inventoryId, LocalDateTime.now()) != 1) {
             return allocationMapper.selectById(inventoryId);
         }
         final long planId = allocation.getPlanId();
         if (unclaimed > 0) {
             templateMapper.returnUnallocated(planId, unclaimed, LocalDateTime.now());
-            stockGateway.invalidatePlanStock(planId);
+            TransactionHooks.afterCommit(() -> stockGateway.invalidatePlanStock(planId));
         }
-        afterCommit(() -> stockGateway.deleteAllocation(planId, inventoryId));
+        TransactionHooks.afterCommit(() -> stockGateway.deleteAllocation(planId, inventoryId));
         return allocationMapper.selectById(inventoryId);
     }
 
-    private static void afterCommit(Runnable action) {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    action.run();
-                }
-            });
-        } else {
-            action.run();
-        }
+    private int countInFlightReserved(long inventoryId) {
+        Long reserved = claimTicketMapper.selectCount(Wrappers.<ClaimTicket>lambdaQuery()
+                .eq(ClaimTicket::getInventoryId, inventoryId)
+                .eq(ClaimTicket::getStatus, ClaimTicketStatus.RESERVED));
+        return reserved == null ? 0 : reserved.intValue();
     }
 
     public OfferInventory find(long inventoryId) {
@@ -296,15 +303,52 @@ public class OfferInventoryService {
     }
 
     public void fillUsage(OfferPlan template) {
-        java.util.List<OfferInventory> rows = allocationMapper.selectList(Wrappers.<OfferInventory>lambdaQuery()
-                .eq(OfferInventory::getPlanId, template.getId()));
-        int openRemaining = rows.stream()
-                .filter(row -> row.getStatus() == InventoryStatus.OPEN)
-                .mapToInt(row -> Math.max(0, row.getQuantity() - row.getClaimedCount()))
-                .sum();
-        int issued = rows.stream().mapToInt(OfferInventory::getClaimedCount).sum() + directClaimed(template.getId());
-        template.setOpenRemaining(openRemaining);
-        template.setIssuedCount(issued);
+        if (template == null) {
+            return;
+        }
+        fillUsageBatch(List.of(template));
+    }
+
+    /**
+     * 批量填充当前页所有券模板的活动在途余量与累计发放数：固定 2 次批量查询替代逐条循环 3N 查询风暴。
+     */
+    public void fillUsageBatch(List<OfferPlan> templates) {
+        if (templates == null || templates.isEmpty()) {
+            return;
+        }
+        List<Long> planIds = templates.stream()
+                .map(OfferPlan::getId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (planIds.isEmpty()) {
+            return;
+        }
+        Map<Long, List<OfferInventory>> inventoriesByPlan = allocationMapper.selectList(
+                        Wrappers.<OfferInventory>lambdaQuery().in(OfferInventory::getPlanId, planIds))
+                .stream()
+                .collect(Collectors.groupingBy(OfferInventory::getPlanId));
+        Map<Long, Integer> directCounts = new HashMap<>();
+        for (Map<String, Object> row : userMapper.countDirectClaimedByPlans(planIds)) {
+            Map<String, Object> lower = new HashMap<>();
+            row.forEach((k, v) -> lower.put(k.toLowerCase(Locale.ROOT), v));
+            Object planIdObj = lower.get("plan_id");
+            Object cntObj = lower.get("cnt");
+            if (planIdObj instanceof Number planNum && cntObj instanceof Number cntNum) {
+                directCounts.put(planNum.longValue(), cntNum.intValue());
+            }
+        }
+        for (OfferPlan template : templates) {
+            List<OfferInventory> rows = inventoriesByPlan.getOrDefault(template.getId(), List.of());
+            int openRemaining = rows.stream()
+                    .filter(row -> row.getStatus() == InventoryStatus.OPEN)
+                    .mapToInt(row -> Math.max(0, row.getQuantity() - row.getClaimedCount()))
+                    .sum();
+            int issued = rows.stream().mapToInt(OfferInventory::getClaimedCount).sum()
+                    + directCounts.getOrDefault(template.getId(), 0);
+            template.setOpenRemaining(openRemaining);
+            template.setIssuedCount(issued);
+        }
     }
 
     public int directClaimed(long templateId) {

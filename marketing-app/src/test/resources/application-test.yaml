@@ -24,3 +24,5 @@ marketing:
     async-visit-record: false
   offer:
     grant-batch-scan-enabled: false
+    claim-recovery-enabled: false
+    voucher-lifecycle-scan-enabled: false

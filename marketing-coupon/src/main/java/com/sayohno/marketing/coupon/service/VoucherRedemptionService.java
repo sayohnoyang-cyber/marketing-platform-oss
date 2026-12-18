@@ -10,13 +10,19 @@ import com.sayohno.marketing.coupon.dao.entity.IssuedVoucher;
 import com.sayohno.marketing.coupon.dao.mapper.VoucherRedemptionMapper;
 import com.sayohno.marketing.coupon.dao.mapper.OfferPlanMapper;
 import com.sayohno.marketing.coupon.dao.mapper.IssuedVoucherMapper;
+import com.sayohno.marketing.coupon.enums.OfferPlanStatus;
 import com.sayohno.marketing.coupon.enums.RedemptionStatus;
 import com.sayohno.marketing.coupon.enums.VoucherStatus;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -31,15 +37,27 @@ public class VoucherRedemptionService {
     private final OfferPlanMapper templateMapper;
     private final VoucherRedemptionMapper settlementMapper;
     private final OutboxStore outboxStore;
+    private final TransactionTemplate transactionTemplate;
 
     public VoucherRedemptionService(IssuedVoucherMapper userMapper,
                                    OfferPlanMapper templateMapper,
                                    VoucherRedemptionMapper settlementMapper,
                                    OutboxStore outboxStore) {
+        this(userMapper, templateMapper, settlementMapper, outboxStore, null);
+    }
+
+    @Autowired
+    public VoucherRedemptionService(IssuedVoucherMapper userMapper,
+                                   OfferPlanMapper templateMapper,
+                                   VoucherRedemptionMapper settlementMapper,
+                                   OutboxStore outboxStore,
+                                   ObjectProvider<PlatformTransactionManager> transactionManagerProvider) {
         this.userMapper = userMapper;
         this.templateMapper = templateMapper;
         this.settlementMapper = settlementMapper;
         this.outboxStore = outboxStore;
+        PlatformTransactionManager txManager = transactionManagerProvider == null ? null : transactionManagerProvider.getIfAvailable();
+        this.transactionTemplate = txManager == null ? null : new TransactionTemplate(txManager);
     }
 
     public BigDecimal quote(long userId, long couponId, BigDecimal orderAmount, String goodsNumber) {
@@ -101,6 +119,19 @@ public class VoucherRedemptionService {
         }
         if (settlement.getStatus() != RedemptionStatus.HELD) {
             throw new BizException(ErrorCode.CONFLICT, "只有锁定中的结算可以核销");
+        }
+        IssuedVoucher coupon = userMapper.selectOne(Wrappers.<IssuedVoucher>lambdaQuery()
+                .eq(IssuedVoucher::getId, couponId)
+                .eq(IssuedVoucher::getUserId, userId));
+        if (coupon == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "优惠券不存在");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (coupon.getUsableFrom() != null && now.isBefore(coupon.getUsableFrom())) {
+            throw new BizException(ErrorCode.VALIDATION, "优惠券未到生效时间");
+        }
+        if (coupon.getUsableUntil() != null && coupon.getUsableUntil().isBefore(now)) {
+            throw new BizException(ErrorCode.VALIDATION, "优惠券已过期");
         }
         int paid = settlementMapper.update(null, Wrappers.<VoucherRedemption>lambdaUpdate()
                 .eq(VoucherRedemption::getId, settlement.getId())
@@ -211,6 +242,13 @@ public class VoucherRedemptionService {
             throw new BizException(ErrorCode.CONFLICT, "只有已核销的结算可以退款");
         }
         LocalDateTime refundedAt = LocalDateTime.now();
+        IssuedVoucher coupon = userMapper.selectOne(Wrappers.<IssuedVoucher>lambdaQuery()
+                .eq(IssuedVoucher::getId, couponId)
+                .eq(IssuedVoucher::getUserId, userId));
+        if (coupon == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "优惠券不存在");
+        }
+        VoucherStatus targetStatus = resolveRestoredStatus(coupon, refundedAt);
         int refunded = settlementMapper.update(null, Wrappers.<VoucherRedemption>lambdaUpdate()
                 .eq(VoucherRedemption::getId, settlement.getId())
                 .eq(VoucherRedemption::getStatus, RedemptionStatus.COMPLETED)
@@ -221,7 +259,7 @@ public class VoucherRedemptionService {
                 .eq(IssuedVoucher::getId, couponId)
                 .eq(IssuedVoucher::getUserId, userId)
                 .eq(IssuedVoucher::getStatus, VoucherStatus.REDEEMED)
-                .set(IssuedVoucher::getStatus, VoucherStatus.AVAILABLE));
+                .set(IssuedVoucher::getStatus, targetStatus));
         if (refunded != 1 || restored != 1) {
             throw new BizException(ErrorCode.CONFLICT, "退款状态冲突");
         }
@@ -242,6 +280,10 @@ public class VoucherRedemptionService {
         if (settlement.getStatus() != RedemptionStatus.HELD) {
             throw new BizException(ErrorCode.CONFLICT, "只有锁定中的结算可以取消");
         }
+        IssuedVoucher coupon = userMapper.selectOne(Wrappers.<IssuedVoucher>lambdaQuery()
+                .eq(IssuedVoucher::getId, couponId)
+                .eq(IssuedVoucher::getUserId, userId));
+        VoucherStatus targetStatus = coupon == null ? VoucherStatus.AVAILABLE : resolveRestoredStatus(coupon, LocalDateTime.now());
         int cancelled = settlementMapper.update(null, Wrappers.<VoucherRedemption>lambdaUpdate()
                 .eq(VoucherRedemption::getId, settlement.getId())
                 .eq(VoucherRedemption::getStatus, RedemptionStatus.HELD)
@@ -250,12 +292,85 @@ public class VoucherRedemptionService {
                 .eq(IssuedVoucher::getId, couponId)
                 .eq(IssuedVoucher::getUserId, userId)
                 .eq(IssuedVoucher::getStatus, VoucherStatus.HELD)
-                .set(IssuedVoucher::getStatus, VoucherStatus.AVAILABLE));
+                .set(IssuedVoucher::getStatus, targetStatus));
         if (cancelled != 1 || restored != 1) {
             throw new BizException(ErrorCode.CONFLICT, "取消锁定状态冲突");
         }
         settlement.setStatus(RedemptionStatus.VOIDED);
         return settlement;
+    }
+
+    /**
+     * 释放超时未核销的锁券（HELD -> VOIDED），并将券恢复为可用或过期态。
+     */
+    public int releaseExpiredHolds(Duration holdTimeout) {
+        Duration effectiveTimeout = holdTimeout == null || holdTimeout.isNegative() ? Duration.ofMinutes(15) : holdTimeout;
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime cutoff = now.minus(effectiveTimeout);
+        List<VoucherRedemption> staleHolds = settlementMapper.selectList(Wrappers.<VoucherRedemption>lambdaQuery()
+                .eq(VoucherRedemption::getStatus, RedemptionStatus.HELD)
+                .le(VoucherRedemption::getCreateTime, cutoff)
+                .orderByAsc(VoucherRedemption::getId)
+                .last("LIMIT 200"));
+        int released = 0;
+        for (VoucherRedemption hold : staleHolds) {
+            boolean done = releaseOneHold(hold, now);
+            if (done) {
+                released++;
+            }
+        }
+        return released;
+    }
+
+    /**
+     * 将已过有效期的可用券批量刷新为 EXPIRED 状态，补齐生命周期闭环。
+     */
+    public int expireOverdueVouchers() {
+        LocalDateTime now = LocalDateTime.now();
+        List<Long> overdueIds = userMapper.findOverdueAvailableIds(now, 500);
+        if (overdueIds.isEmpty()) {
+            return 0;
+        }
+        return userMapper.markExpiredBatch(overdueIds, now);
+    }
+
+    private boolean releaseOneHold(VoucherRedemption hold, LocalDateTime now) {
+        if (transactionTemplate != null) {
+            Boolean result = transactionTemplate.execute(status -> doReleaseOneHold(hold, now));
+            return Boolean.TRUE.equals(result);
+        }
+        return doReleaseOneHold(hold, now);
+    }
+
+    private boolean doReleaseOneHold(VoucherRedemption hold, LocalDateTime now) {
+        int voided = settlementMapper.update(null, Wrappers.<VoucherRedemption>lambdaUpdate()
+                .eq(VoucherRedemption::getId, hold.getId())
+                .eq(VoucherRedemption::getStatus, RedemptionStatus.HELD)
+                .set(VoucherRedemption::getStatus, RedemptionStatus.VOIDED)
+                .set(VoucherRedemption::getUpdateTime, now));
+        if (voided != 1) {
+            return false;
+        }
+        IssuedVoucher coupon = userMapper.selectById(hold.getVoucherId());
+        VoucherStatus targetStatus = coupon == null ? VoucherStatus.EXPIRED : resolveRestoredStatus(coupon, now);
+        userMapper.update(null, Wrappers.<IssuedVoucher>lambdaUpdate()
+                .eq(IssuedVoucher::getId, hold.getVoucherId())
+                .eq(IssuedVoucher::getUserId, hold.getUserId())
+                .eq(IssuedVoucher::getStatus, VoucherStatus.HELD)
+                .set(IssuedVoucher::getStatus, targetStatus)
+                .set(IssuedVoucher::getUpdateTime, now));
+        return true;
+    }
+
+    private VoucherStatus resolveRestoredStatus(IssuedVoucher coupon, LocalDateTime now) {
+        if (coupon.getUsableUntil() != null && coupon.getUsableUntil().isBefore(now)) {
+            return VoucherStatus.EXPIRED;
+        }
+        OfferPlan template = templateMapper.selectById(coupon.getPlanId());
+        if (template == null || template.getStatus() == OfferPlanStatus.CLOSED) {
+            return VoucherStatus.EXPIRED;
+        }
+        return VoucherStatus.AVAILABLE;
     }
 
     public java.util.List<VoucherRedemption> history(long userId, long couponId) {
@@ -334,7 +449,11 @@ public class VoucherRedemptionService {
         if (coupon == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "优惠券不存在");
         }
-        if (coupon.getUsableUntil().isBefore(LocalDateTime.now())) {
+        LocalDateTime now = LocalDateTime.now();
+        if (coupon.getUsableFrom() != null && now.isBefore(coupon.getUsableFrom())) {
+            throw new BizException(ErrorCode.VALIDATION, "优惠券未到生效时间");
+        }
+        if (coupon.getUsableUntil().isBefore(now)) {
             throw new BizException(ErrorCode.VALIDATION, "优惠券已过期");
         }
         if (coupon.getStatus() != VoucherStatus.AVAILABLE) {

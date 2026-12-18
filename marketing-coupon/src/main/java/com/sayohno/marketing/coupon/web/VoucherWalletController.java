@@ -4,7 +4,6 @@ import com.sayohno.marketing.common.campaign.DirectClaimGuard;
 import com.sayohno.marketing.common.context.UserContext;
 import com.sayohno.marketing.common.result.Result;
 import com.sayohno.marketing.common.result.Results;
-import com.sayohno.marketing.coupon.enums.IssuerScope;
 import com.sayohno.marketing.coupon.service.VoucherClaimService;
 import com.sayohno.marketing.coupon.service.VoucherRedemptionService;
 import com.sayohno.marketing.coupon.service.VoucherWalletService;
@@ -43,7 +42,7 @@ public class VoucherWalletController {
     public Result<?> claim(@Valid @RequestBody ClaimVoucherRequest request) {
         long userId = UserContext.require().getUserId();
         directClaimGuards.forEach(guard -> guard.assertDirectClaimAllowed(request.getPlanId()));
-        return Results.success(claimService.claim(userId, request.getPlanId(), IssuerScope.MERCHANT, request.getRequestId()));
+        return Results.success(claimService.claimDirect(userId, request.getPlanId(), request.getRequestId()));
     }
 
     @GetMapping

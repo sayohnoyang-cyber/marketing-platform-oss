@@ -269,7 +269,7 @@ public class CampaignClaimService {
     }
 
     private static ClaimTicketView toView(VoucherClaimService.ClaimReceipt ticket) {
-        return new ClaimTicketView(ticket.requestId(), ticket.status(), ticket.voucherId(), ticket.coupon());
+        return new ClaimTicketView(ticket.requestId(), ticket.status(), ticket.voucherId(), ticket.coupon(), ticket.failureReason());
     }
 
     private record PreparedClaim(CampaignVisit visit, long inventoryId, CampaignClaimIntent intent) {

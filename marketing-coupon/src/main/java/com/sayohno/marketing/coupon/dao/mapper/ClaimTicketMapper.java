@@ -17,7 +17,7 @@ public interface ClaimTicketMapper extends BaseMapper<ClaimTicket> {
     @Update("""
             UPDATE claim_ticket
             SET status = 'succeeded', voucher_id = #{voucherId}, claim_seq = #{seq}, redis_applied = 1,
-                reservation_token = NULL, lease_until = NULL, update_time = #{now}
+                reservation_token = NULL, lease_until = NULL, failure_reason = NULL, update_time = #{now}
             WHERE id = #{id} AND reservation_token = #{token} AND status = 'reserved'
             """)
     int succeed(@Param("id") long id, @Param("token") String token, @Param("voucherId") long voucherId,
@@ -25,7 +25,7 @@ public interface ClaimTicketMapper extends BaseMapper<ClaimTicket> {
 
     @Update("""
             UPDATE claim_ticket SET status = 'pending', redis_applied = 0, reservation_token = NULL,
-                lease_until = NULL, claim_seq = NULL, alloc_receive_count = NULL, update_time = #{now}
+                lease_until = NULL, claim_seq = NULL, alloc_receive_count = NULL, failure_reason = NULL, update_time = #{now}
             WHERE id = #{id} AND status = 'failed'
             """)
     int reopenFailed(@Param("id") long id, @Param("now") LocalDateTime now);
@@ -55,8 +55,12 @@ public interface ClaimTicketMapper extends BaseMapper<ClaimTicket> {
 
     @Update("""
             UPDATE claim_ticket
-            SET status = 'failed', redis_applied = 1, reservation_token = NULL, lease_until = NULL, update_time = #{now}
+            SET status = 'failed', redis_applied = 1, reservation_token = NULL, lease_until = NULL,
+                failure_reason = #{failureReason}, update_time = #{now}
             WHERE id = #{id} AND reservation_token = #{token} AND status IN ('pending', 'reserved')
             """)
-    int markFailed(@Param("id") long id, @Param("token") String token, @Param("now") LocalDateTime now);
+    int markFailed(@Param("id") long id,
+                   @Param("token") String token,
+                   @Param("failureReason") String failureReason,
+                   @Param("now") LocalDateTime now);
 }

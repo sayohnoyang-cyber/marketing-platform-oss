@@ -18,6 +18,9 @@ public interface CampaignMessageMapper {
          OR (e.event_type IN ('coupon.claim','coupon.redeem','coupon.refund') AND EXISTS (
            SELECT 1 FROM campaign_claim_intent ci WHERE ci.activity_id = #{activityId}
              AND e.aggregate_id = CONCAT('', ci.voucher_id)))
+         OR (e.event_type = 'coupon.claim.async' AND EXISTS (
+           SELECT 1 FROM claim_ticket ct JOIN campaign_offer co ON co.inventory_id = ct.inventory_id
+           WHERE co.activity_id = #{activityId} AND e.aggregate_id = CONCAT('', ct.id)))
          OR (e.event_type = 'shortlink.visit' AND EXISTS (
            SELECT 1 FROM campaign_activity a WHERE a.id = #{activityId} AND e.aggregate_id = CONCAT('', a.main_link_id))))
         """;

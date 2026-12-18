@@ -5,6 +5,7 @@ import com.sayohno.marketing.common.config.MarketingProperties;
 import com.sayohno.marketing.common.exception.BizException;
 import com.sayohno.marketing.common.hash.RequestHashes;
 import com.sayohno.marketing.common.result.ErrorCode;
+import com.sayohno.marketing.common.tx.TransactionHooks;
 import com.sayohno.marketing.common.util.RandomCodes;
 import com.sayohno.marketing.identity.service.MerchantAccessService;
 import com.sayohno.marketing.shortlink.dao.entity.Link;
@@ -21,9 +22,6 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.net.InetAddress;
 import java.net.URI;
@@ -449,16 +447,6 @@ public class LinkDirectoryService {
         if (template == null) {
             return;
         }
-        Runnable invalidate = () -> template.delete(ShortLinkRedisKeys.gotoCache(fullShortUrl));
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    invalidate.run();
-                }
-            });
-        } else {
-            invalidate.run();
-        }
+        TransactionHooks.afterCommit(() -> template.delete(ShortLinkRedisKeys.gotoCache(fullShortUrl)));
     }
 }

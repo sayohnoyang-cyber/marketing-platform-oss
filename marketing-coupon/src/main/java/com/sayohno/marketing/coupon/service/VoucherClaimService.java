@@ -72,6 +72,17 @@ public class VoucherClaimService {
         return claim(userId, templateId, 0L, source, requestId);
     }
 
+    /**
+     * C 端直领入口：禁止通过枚举 planId 直接领取平台定向发券模板。
+     */
+    public IssuedVoucher claimDirect(long userId, long templateId, String requestId) {
+        OfferPlan template = loadOpenTemplate(templateId);
+        if (template.getIssuerScope() == IssuerScope.PLATFORM) {
+            throw new BizException(ErrorCode.FORBIDDEN, "定向发放优惠券不支持自行领取");
+        }
+        return claim(userId, templateId, 0L, IssuerScope.MERCHANT, requestId);
+    }
+
     public IssuedVoucher claimAllocation(long userId, long templateId, long inventoryId, IssuerScope source, String requestId) {
         if (inventoryId <= 0) {
             throw new BizException(ErrorCode.VALIDATION, "投放标识不能为空");
@@ -98,28 +109,28 @@ public class VoucherClaimService {
         }
         if (existing != null && existing.getStatus() == ClaimTicketStatus.SUCCEEDED) {
             IssuedVoucher coupon = userMapper.selectById(existing.getVoucherId());
-            return new ClaimReceipt(trimmedRequestId, "SUCCESS", existing.getVoucherId(), coupon);
+            return new ClaimReceipt(trimmedRequestId, "SUCCESS", existing.getVoucherId(), coupon, null);
         }
         OfferPlan template = loadOpenTemplate(templateId);
         ClaimTicket request = begin(userId, templateId, inventoryId, trimmedRequestId, hash, source);
         if (request.getStatus() == ClaimTicketStatus.SUCCEEDED) {
             IssuedVoucher coupon = userMapper.selectById(request.getVoucherId());
-            return new ClaimReceipt(trimmedRequestId, "SUCCESS", request.getVoucherId(), coupon);
+            return new ClaimReceipt(trimmedRequestId, "SUCCESS", request.getVoucherId(), coupon, null);
         }
         String token = UUID.randomUUID().toString().replace("-", "");
         if (!lease(request.getId(), token)) {
             ClaimTicket latest = requestMapper.selectById(request.getId());
             if (latest != null && latest.getStatus() == ClaimTicketStatus.SUCCEEDED) {
                 IssuedVoucher coupon = userMapper.selectById(latest.getVoucherId());
-                return new ClaimReceipt(trimmedRequestId, "SUCCESS", latest.getVoucherId(), coupon);
+                return new ClaimReceipt(trimmedRequestId, "SUCCESS", latest.getVoucherId(), coupon, null);
             }
             if (latest != null && latest.getStatus() == ClaimTicketStatus.RESERVED) {
-                return new ClaimReceipt(trimmedRequestId, "RESERVED", null, null);
+                return new ClaimReceipt(trimmedRequestId, "RESERVED", null, null, null);
             }
             throw new BizException(ErrorCode.CONFLICT, "同一请求正在处理，请稍后用原请求号重试");
         }
         reserveOwned(request.getId(), template, token, true);
-        return new ClaimReceipt(trimmedRequestId, "RESERVED", null, null);
+        return new ClaimReceipt(trimmedRequestId, "RESERVED", null, null, null);
     }
 
     /**
@@ -151,7 +162,7 @@ public class VoucherClaimService {
             if (!terminalFailure(exception)) {
                 throw exception;
             }
-            failOwned(requestRowId, token);
+            failOwned(requestRowId, token, exception.getMessage());
         }
     }
 
@@ -170,7 +181,8 @@ public class VoucherClaimService {
         IssuedVoucher coupon = row.getStatus() == ClaimTicketStatus.SUCCEEDED && row.getVoucherId() != null
                 ? userMapper.selectById(row.getVoucherId())
                 : null;
-        return new ClaimReceipt(trimmed, status, row.getVoucherId(), coupon);
+        String failureReason = row.getStatus() == ClaimTicketStatus.FAILED ? row.getFailureReason() : null;
+        return new ClaimReceipt(trimmed, status, row.getVoucherId(), coupon, failureReason);
     }
 
     public ClaimTicket findRequestByUserCouponId(long voucherId) {
@@ -178,7 +190,7 @@ public class VoucherClaimService {
                 .eq(ClaimTicket::getVoucherId, voucherId));
     }
 
-    public record ClaimReceipt(String requestId, String status, Long voucherId, IssuedVoucher coupon) {
+    public record ClaimReceipt(String requestId, String status, Long voucherId, IssuedVoucher coupon, String failureReason) {
     }
 
     private IssuedVoucher claim(long userId, long templateId, long inventoryId, IssuerScope source, String requestId) {
@@ -242,7 +254,7 @@ public class VoucherClaimService {
                 recovered++;
             } catch (BizException exception) {
                 if (terminalFailure(exception)) {
-                    failOwned(request.getId(), token);
+                    failOwned(request.getId(), token, exception.getMessage());
                 }
             }
         }
@@ -269,7 +281,7 @@ public class VoucherClaimService {
             return commitAndRelease(ticket, template, source, token);
         } catch (BizException exception) {
             if (terminalFailure(exception)) {
-                failOwned(requestRowId, token);
+                failOwned(requestRowId, token, exception.getMessage());
             }
             throw exception;
         }
@@ -312,7 +324,7 @@ public class VoucherClaimService {
             });
         } catch (BizException exception) {
             if (terminalFailure(exception)) {
-                failOwned(id, token);
+                failOwned(id, token, exception.getMessage());
             }
             throw exception;
         }
@@ -373,12 +385,18 @@ public class VoucherClaimService {
         if (!StockDecision.NEEDS_STOCK.equals(decision.reason())) {
             return decision;
         }
+        // 缓存未命中回源时对投放行加 FOR UPDATE 行锁，确保与并发扣库/调库串行化，避免回写过期余量。
+        OfferInventory locked = allocationMapper.lockById(inventoryId);
+        if (locked == null || locked.getStatus() != InventoryStatus.OPEN) {
+            throw new BizException(ErrorCode.VALIDATION, "投放不可用");
+        }
         Long inFlight = requestMapper.selectCount(Wrappers.<ClaimTicket>lambdaQuery()
                 .eq(ClaimTicket::getInventoryId, inventoryId)
                 .eq(ClaimTicket::getStatus, ClaimTicketStatus.RESERVED));
-        int remaining = Math.max(0, allocation.getQuantity() - allocation.getClaimedCount() - inFlight.intValue());
+        int inFlightCount = inFlight == null ? 0 : inFlight.intValue();
+        int remaining = Math.max(0, locked.getQuantity() - locked.getClaimedCount() - inFlightCount);
         return stockGateway.tryAcquireAllocation(inventoryId, template.getId(), userId,
-                allocation.getMaxClaimsPerUser(), templateLimit, remaining, ttl, current.getId());
+                locked.getMaxClaimsPerUser(), templateLimit, remaining, ttl, current.getId());
     }
 
     private static String validateRequestId(String requestId) {
@@ -395,9 +413,13 @@ public class VoucherClaimService {
                 : userId + "|" + templateId + "|" + inventoryId + "|" + scope);
     }
 
-    private void failOwned(long id, String token) {
-        // 先持久化失败，再退还预扣。进程中断后，同一请求重试会先清理残留标记。
-        if (requestMapper.markFailed(id, token, LocalDateTime.now()) == 1) {
+    private void failOwned(long id, String token, String reason) {
+        String safeReason = reason == null || reason.isBlank() ? "领取失败" : reason.trim();
+        if (safeReason.length() > 256) {
+            safeReason = safeReason.substring(0, 256);
+        }
+        // 先持久化失败与原因，再退还预扣。进程中断后，同一请求重试会先清理残留标记。
+        if (requestMapper.markFailed(id, token, safeReason, LocalDateTime.now()) == 1) {
             clearFailedReservation(id);
         }
     }

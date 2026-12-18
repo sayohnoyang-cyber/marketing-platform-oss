@@ -16,4 +16,10 @@ public interface DirectClaimGuard {
      */
     default void assertTemplateTerminationAllowed(long templateId) {
     }
+
+    /**
+     * 券模板内容变更或停发后，通知活动域级联失效所有关联活动的落地页缓存。
+     */
+    default void onTemplateChanged(long templateId) {
+    }
 }

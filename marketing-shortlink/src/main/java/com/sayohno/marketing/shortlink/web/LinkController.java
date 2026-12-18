@@ -48,7 +48,7 @@ public class LinkController {
     }
 
     @PutMapping("/links/{id}")
-    public Result<?> update(@PathVariable long id, @RequestBody UpdateLinkRequest request) {
+    public Result<?> update(@PathVariable long id, @Valid @RequestBody UpdateLinkRequest request) {
         return Results.success(directoryService.updateLink(id, request.getOriginUrl(), request.getValidDate(), request.getEnableStatus()));
     }
 

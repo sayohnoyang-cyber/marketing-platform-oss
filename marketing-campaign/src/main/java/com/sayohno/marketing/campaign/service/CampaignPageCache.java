@@ -2,6 +2,7 @@ package com.sayohno.marketing.campaign.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sayohno.marketing.campaign.redis.CampaignRedisKeys;
+import com.sayohno.marketing.common.tx.TransactionHooks;
 import com.sayohno.marketing.coupon.stock.OfferStockGateway;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -69,14 +70,16 @@ public class CampaignPageCache {
     }
 
     public void evict(long activityId) {
-        localCache.remove(activityId);
-        var cache = redis.getIfAvailable();
-        if (cache != null) {
-            try {
-                cache.delete(key(activityId));
-            } catch (RuntimeException ignored) {
+        TransactionHooks.afterCommit(() -> {
+            localCache.remove(activityId);
+            var cache = redis.getIfAvailable();
+            if (cache != null) {
+                try {
+                    cache.delete(key(activityId));
+                } catch (RuntimeException ignored) {
+                }
             }
-        }
+        });
     }
 
     /**

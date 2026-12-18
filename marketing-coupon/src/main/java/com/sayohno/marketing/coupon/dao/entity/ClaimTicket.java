@@ -26,4 +26,5 @@ public class ClaimTicket extends PersistentEntity {
     private Integer redisApplied;
     private String reservationToken;
     private LocalDateTime leaseUntil;
+    private String failureReason;
 }

@@ -16,7 +16,7 @@ public class ClaimTicketRecoveryScheduler {
 
     @Scheduled(fixedDelayString = "${CLAIM_RECOVERY_DELAY:5000}")
     public void recover() {
-        if (properties.getOffer().isGrantBatchScanEnabled() || properties.getRedis().isEnabled()) {
+        if (properties.getOffer().isClaimRecoveryEnabled()) {
             claimService.recoverStuck(properties.getOffer().getClaimRecoverAfter());
         }
     }

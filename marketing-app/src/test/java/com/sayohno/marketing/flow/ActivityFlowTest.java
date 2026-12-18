@@ -126,7 +126,8 @@ class ActivityFlowTest {
         var activity = campaignService.create("冬日有礼", now.minusHours(2), now.plusHours(2), now.plusDays(1));
         campaignService.attachCoupon(activity.getId(), template.getId());
         flowService.place(activity.getId(), 2, 1, "alloc-1", new BigDecimal("10.00"));
-        campaignService.assertDirectClaimAllowed(template.getId());
+        // 即使活动仍处于草稿态，已关联活动的券模板也不允许通过直领接口越权领取
+        assertThrows(BizException.class, () -> campaignService.assertDirectClaimAllowed(template.getId()));
         CampaignChannel first = flowService.addChannel(activity.getId(), "微信", "ch-1");
         CampaignChannel again = flowService.addChannel(activity.getId(), "微信", "ch-1");
         CampaignChannel second = flowService.addChannel(activity.getId(), "短信", "ch-2");
@@ -418,17 +419,20 @@ class ActivityFlowTest {
         org.junit.jupiter.api.Assertions.assertNull(draftView.get("planId"));
         org.junit.jupiter.api.Assertions.assertNull(draftView.get("quantity"));
 
-        // P2-6：活动自然结束后不再永久阻止该券的直接领取
+        // 活动关联过的券模板在草稿、进行中及自然结束后残留关联时均禁止枚举 planId 越权直领；独立未关联活动的券允许直领
         var ended = campaignService.create("已结束活动", now.minusDays(2), now.minusDays(1), now.plusSeconds(3));
         campaignService.attachCoupon(ended.getId(), template.getId());
         flowService.place(ended.getId(), 2, 1, "ended-alloc", new BigDecimal("50.00"));
         flowService.openMain(ended.getId());
         campaignService.publish(ended.getId());
         assertThrows(BizException.class, () -> campaignService.assertDirectClaimAllowed(template.getId()));
-        // 将结束时间改到过去模拟活动自然结束，校验直接领取恢复允许
         ended.setEndTime(now.minusMinutes(1));
         activityMapper.updateById(ended);
-        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> campaignService.assertDirectClaimAllowed(template.getId()));
+        assertThrows(BizException.class, () -> campaignService.assertDirectClaimAllowed(template.getId()));
+
+        OfferPlan standalone = templateService.create(shop.storeCode(), "独立直领券", IssuerScope.MERCHANT, ApplyScope.STOREWIDE, null, BenefitKind.AMOUNT_OFF, 5,
+                now.minusDays(1), now.plusDays(3), "{\"maxClaimsPerUser\":1}", "{\"capAmount\":\"1.00\",\"validityPeriodHours\":24}");
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> campaignService.assertDirectClaimAllowed(standalone.getId()));
     }
 
     @Test

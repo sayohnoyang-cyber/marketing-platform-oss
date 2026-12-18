@@ -39,7 +39,7 @@ public class OfferPlanController {
     @GetMapping
     public Result<?> page(@RequestParam(defaultValue = "1") long page, @RequestParam(defaultValue = "20") long size) {
         var result = templateService.page(page, size);
-        result.getRecords().forEach(allocationService::fillUsage);
+        allocationService.fillUsageBatch(result.getRecords());
         return Results.success(result);
     }
 
@@ -49,7 +49,7 @@ public class OfferPlanController {
     }
 
     @PutMapping("/{id}")
-    public Result<OfferPlan> revise(@PathVariable long id, @RequestBody ReviseOfferPlanRequest request) {
+    public Result<OfferPlan> revise(@PathVariable long id, @Valid @RequestBody ReviseOfferPlanRequest request) {
         return Results.success(templateService.revise(id, request.getTitle(), request.getUsableFrom(),
                 request.getUsableUntil(), request.getClaimPolicy(), request.getBenefitPolicy()));
     }

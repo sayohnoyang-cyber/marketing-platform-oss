@@ -100,6 +100,12 @@ public class MarketingProperties {
         private boolean grantBatchScanEnabled = true;
         private Duration grantBatchLease = Duration.ofMinutes(2);
         private Duration grantBatchRowDelay = Duration.ZERO;
+        /** 是否开启异常中断领券票据的定时恢复扫描（与批量发券扫描独立）。 */
+        private boolean claimRecoveryEnabled = true;
         private Duration claimRecoverAfter = Duration.ofSeconds(15);
+        /** 是否开启锁券超时释放与过期券状态刷新定时任务。 */
+        private boolean voucherLifecycleScanEnabled = true;
+        /** 用户下单锁券（HELD）超过该时长未核销将自动释放回可用或过期态。 */
+        private Duration holdTimeout = Duration.ofMinutes(15);
     }
 }

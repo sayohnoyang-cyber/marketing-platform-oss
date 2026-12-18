@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS claim_ticket (
     redis_applied TINYINT NOT NULL DEFAULT 0,
     reservation_token VARCHAR(64) NULL,
     lease_until DATETIME NULL,
+    failure_reason VARCHAR(256) NULL,
     create_time DATETIME NOT NULL,
     update_time DATETIME NOT NULL,
     PRIMARY KEY (id),
@@ -410,6 +411,16 @@ CREATE TABLE IF NOT EXISTS campaign_capacity_baseline (
 );
 CREATE INDEX IF NOT EXISTS idx_campaign_visit_metrics ON campaign_visit (activity_id, channel_id, valid_flag, visitor_id);
 CREATE INDEX IF NOT EXISTS idx_link_access_visitor ON link_access_log (link_id, visitor_id);
+CREATE INDEX IF NOT EXISTS idx_claim_ticket_failed_redis ON claim_ticket (status, redis_applied, id);
+CREATE INDEX IF NOT EXISTS idx_claim_ticket_status_lease ON claim_ticket (status, lease_until);
+CREATE INDEX IF NOT EXISTS idx_claim_ticket_inventory_status ON claim_ticket (inventory_id, status);
+CREATE INDEX IF NOT EXISTS idx_claim_ticket_voucher ON claim_ticket (voucher_id);
+CREATE INDEX IF NOT EXISTS idx_issued_voucher_plan_inv ON issued_voucher (plan_id, inventory_id);
+CREATE INDEX IF NOT EXISTS idx_issued_voucher_user_inv ON issued_voucher (user_id, inventory_id);
+CREATE INDEX IF NOT EXISTS idx_campaign_intent_voucher ON campaign_claim_intent (voucher_id);
+CREATE INDEX IF NOT EXISTS idx_campaign_intent_activity_voucher ON campaign_claim_intent (activity_id, voucher_id);
+CREATE INDEX IF NOT EXISTS idx_outbox_type_aggregate ON infra_outbox_event (event_type, aggregate_id);
+CREATE INDEX IF NOT EXISTS idx_grant_batch_merchant_id ON grant_batch (merchant_id, id);
 
 -- 创建活动按工作空间和请求编号幂等，支持响应丢失后安全续存。
 CREATE TABLE IF NOT EXISTS campaign_create_request (

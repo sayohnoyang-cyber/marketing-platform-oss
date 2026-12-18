@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.sayohno.marketing.common.campaign.DirectClaimGuard;
 import com.sayohno.marketing.common.exception.BizException;
 import com.sayohno.marketing.common.result.ErrorCode;
+import com.sayohno.marketing.common.tx.TransactionHooks;
 import com.sayohno.marketing.coupon.dao.entity.IssuedVoucher;
 import com.sayohno.marketing.coupon.dao.entity.OfferInventory;
 import com.sayohno.marketing.coupon.dao.entity.OfferPlan;
@@ -207,25 +208,17 @@ public class OfferPlanService {
 
     private void evictOfferCache(long templateId) {
         var cache = redis.getIfAvailable();
-        if (cache == null) {
-            return;
-        }
-        Runnable deleteTask = () -> {
-            try {
-                cache.delete(offerCacheKey(templateId));
-            } catch (RuntimeException ignored) {
+        TransactionHooks.afterCommit(() -> {
+            if (cache != null) {
+                try {
+                    cache.delete(offerCacheKey(templateId));
+                } catch (RuntimeException ignored) {
+                }
             }
-        };
-        deleteTask.run();
-        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
-            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                    new org.springframework.transaction.support.TransactionSynchronization() {
-                        @Override
-                        public void afterCommit() {
-                            deleteTask.run();
-                        }
-                    });
-        }
+            if (campaignGuards != null) {
+                campaignGuards.forEach(guard -> guard.onTemplateChanged(templateId));
+            }
+        });
     }
 
     @Transactional
@@ -235,10 +228,13 @@ public class OfferPlanService {
             throw new BizException(ErrorCode.VALIDATION, "增加库存必须大于 0");
         }
         OfferPlan template = requireOwned(templateId);
-        if (templateMapper.increaseStock(templateId, merchant.getMerchantId(), count, LocalDateTime.now()) != 1) {
-            throw new BizException(ErrorCode.NOT_FOUND, "优惠券模板不存在");
+        if (template.getStatus() != OfferPlanStatus.OPEN) {
+            throw new BizException(ErrorCode.CONFLICT, "已停发的券模板不能增加库存");
         }
-        stockGateway.invalidatePlanStock(templateId);
+        if (templateMapper.increaseStock(templateId, merchant.getMerchantId(), count, LocalDateTime.now()) != 1) {
+            throw new BizException(ErrorCode.CONFLICT, "优惠券模板已停发或不存在，不能增加库存");
+        }
+        TransactionHooks.afterCommit(() -> stockGateway.invalidatePlanStock(templateId));
         log(templateId, merchant.getUserId(), "INCREASE_STOCK", "count=" + count);
         return templateMapper.selectById(templateId);
     }
@@ -267,7 +263,7 @@ public class OfferPlanService {
             template.setClaimPolicy(claimPolicy);
         }
         if (benefitPolicy != null && !benefitPolicy.isBlank()) {
-            OfferPolicyRules.parse(benefitPolicy, "核销规则");
+            OfferPolicyRules.validateBenefitPolicy(template.getBenefitKind(), benefitPolicy);
             // 已有活动投放或发券记录后锁定核心优惠规则，防止篡改用户已领券面或击穿活动预算上限。
             if (!sameBenefitRules(template.getBenefitPolicy(), benefitPolicy) && hasAllocatedOrIssued(template)) {
                 throw new BizException(ErrorCode.CONFLICT, "该券模板已有投放或领券记录，优惠金额、门槛、折扣与领后有效期不可修改");
@@ -382,7 +378,7 @@ public class OfferPlanService {
             throw new BizException(ErrorCode.VALIDATION, "领取时间不合法");
         }
         OfferPolicyRules.maxClaimsPerUser(claimPolicy);
-        OfferPolicyRules.parse(benefitPolicy, "核销规则");
+        OfferPolicyRules.validateBenefitPolicy(type, benefitPolicy);
     }
 
     private void log(long templateId, long operatorId, String operation, String detail) {
