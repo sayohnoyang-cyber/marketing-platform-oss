@@ -1,9 +1,5 @@
 import http from './http'
 
-export function listTemplates(page = 1) {
-  return http.get('/merchant/offer-plans', { params: { page, size: 20 } })
-}
-
 export async function listAllTemplates() {
   const records = []
   for (let page = 1; ; page++) {
@@ -35,43 +31,37 @@ export function listMyCoupons(page = 1) {
   return http.get('/user/vouchers', { params: { page, size: 20 } })
 }
 
-export function claimCoupon(planId, requestId) {
-  return http.post('/user/vouchers/claims', { planId, requestId })
+export function couponSettlements(id) {
+  return http.get(`/user/vouchers/${id}/redemptions`)
 }
 
-export function quoteCoupon(payload) {
-  return http.post('/user/vouchers/quotes', payload)
+export function cancelCoupon(id, orderNo) {
+  return http.post(`/user/vouchers/${id}/void`, { orderNo })
 }
 
-export function lockCoupon(id, payload) {
-  return http.post(`/user/vouchers/${id}/hold`, payload)
+export function getMerchantVoucher(code) {
+  return http.get(`/merchant/vouchers/${encodeURIComponent(code)}`)
 }
 
-export function payCoupon(id, orderNo) {
-  return http.post(`/user/vouchers/${id}/complete`, { orderNo })
+export function quoteMerchantVoucher(id, payload) {
+  return http.post(`/merchant/vouchers/${id}/quote`, payload)
 }
 
-export function refundCoupon(id, orderNo, refundAmount) {
-  return http.post(`/user/vouchers/${id}/refund`, { orderNo, refundAmount })
+export function redeemMerchantVoucher(id, payload) {
+  return http.post(`/merchant/vouchers/${id}/redeem`, payload)
 }
 
-export function listTasks() {
-  return http.get('/merchant/grant-batches')
+export function completeMerchantVoucher(id, payload) {
+  return http.post(`/merchant/vouchers/${id}/complete`, payload)
 }
 
-export function createTask(planId, file, runAt) {
-  const body = new FormData()
-  body.append('planId', planId)
-  body.append('file', file)
-  if (runAt) {
-    body.append('runAt', runAt.length === 16 ? `${runAt}:00` : runAt)
-  }
-  return http.post('/merchant/grant-batches', body)
+export function refundMerchantVoucher(id, payload) {
+  return http.post(`/merchant/vouchers/${id}/refund`, payload)
 }
 
-export function couponSettlements(id) { return http.get(`/user/vouchers/${id}/redemptions`) }
-export function listMerchantRedemptions(params) { return http.get('/merchant/vouchers/redemptions', { params }) }
-export function cancelCoupon(id, orderNo) { return http.post(`/user/vouchers/${id}/void`, { orderNo }) }
+export function listMerchantRedemptions(params) {
+  return http.get('/merchant/vouchers/redemptions', { params })
+}
 
 export function claimActivityCouponAsync(activityId, planId, requestId, credential) {
   return http.post(`/user/activities/${activityId}/claims/async`, { planId, requestId, credential })

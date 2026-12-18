@@ -43,10 +43,6 @@ export default {
     '$route.query.edit'(value) { if (value === 'time') this.editing = true },
     activity: { immediate: true, handler() { this.form = this.blank() } }
   },
-  beforeRouteUpdate() { return this.confirmLeave() },
-  beforeRouteLeave() {
-    return this.confirmLeave()
-  },
   mounted() {
     window.addEventListener('beforeunload', this.beforeUnload)
   },
@@ -64,10 +60,6 @@ export default {
         startTime: toLocalInput(this.activity.startTime),
         endTime: toLocalInput(this.activity.endTime)
       }
-    },
-    confirmLeave() {
-      if (!this.dirty) return true
-      return window.confirm('基本信息还没保存，确定离开？')
     },
     beforeUnload(event) {
       if (!this.dirty) return

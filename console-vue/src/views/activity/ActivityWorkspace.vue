@@ -48,7 +48,7 @@
       </div>
       <p v-if="actionError" class="error" role="alert">{{ actionError }}</p>
       <p v-if="notice" class="flow-message" role="status">{{ notice }}</p>
-      <router-view :activity="activity" :channels="channels" :main="mainLink" @reload="load" @snapshot="applySnapshot" @forecast-saved="forecastInfo = $event" @preparation-completed="preparationInfo = $event" />
+      <router-view :activity="activity" :channels="channels" :main="mainLink" @reload="load" @snapshot="applySnapshot" />
       <nav class="workspace-step-nav" aria-label="步骤翻页">
         <router-link class="btn" :to="previousStep ? `/activities/${activity.id}/${previousStep.path}` : '/activities'">← {{ previousStep ? `上一步：${previousStep.label}` : '返回活动列表' }}</router-link>
         <router-link v-if="nextStep" class="btn primary" :to="`/activities/${activity.id}/${nextStep.path}`">下一步：{{ nextStep.label }} →</router-link>
@@ -92,7 +92,7 @@ import StudioModal from '@/components/StudioModal.vue'
 export default {
   components: { StudioModal },
   data() {
-    return { forecastInfo: null, preparationInfo: null, dialog: '', terminateConfirm: '', checks: [], checking: false, dialogError: '', notice: '', activity: null, channels: [], mainLink: {}, loading: false, acting: false, error: '', actionError: '', requestToken: 0 }
+    return { dialog: '', terminateConfirm: '', checks: [], checking: false, dialogError: '', notice: '', activity: null, channels: [], mainLink: {}, loading: false, acting: false, error: '', actionError: '', requestToken: 0 }
   },
   computed: {
     currentStepIndex() { return this.steps.findIndex(step => this.$route.path.endsWith(`/${step.path}`)) },

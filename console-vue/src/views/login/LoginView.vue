@@ -1,7 +1,25 @@
 <template>
   <main class="page" :class="{ 'customer-mode': isCustomerEntry }">
-    <section v-if="!isCustomerEntry" ref="scene" class="scene" aria-hidden="true">
-      <canvas ref="dots"></canvas>
+    <DotStage
+      v-if="!isCustomerEntry"
+      ref="sceneDots"
+      class="scene"
+      aria-hidden="true"
+      coord-space="viewport"
+      :origin="coreOrigin"
+      :gap="22"
+      :period="3.4"
+      :rings="3"
+      :wave-width="26"
+      :reach-scale="0.8"
+      :pointer-radius="80"
+      :pointer-strength="0.9"
+      :dot-scale="1.8"
+      :base-color="[205, 198, 182]"
+      :base-alpha="0.55"
+      :max-alpha="1"
+      @resize="syncSceneLayout"
+    >
       <svg ref="links" class="links"></svg>
 
       <div class="login-brand rise"><span class="login-mark">序</span><strong>营销工作台</strong></div>
@@ -47,10 +65,28 @@
       </div>
 
       <div class="headline rise" style="--delay: .25s"><h1>有序准备，<br><em>从容开场。</em></h1></div>
-    </section>
+    </DotStage>
 
     <section class="entry" aria-label="账号入口">
-      <canvas v-if="!isCustomerEntry" ref="dots2" class="dots2" aria-hidden="true"></canvas>
+      <DotStage
+        v-if="!isCustomerEntry"
+        ref="entryDots"
+        class="dots2"
+        aria-hidden="true"
+        coord-space="viewport"
+        :origin="coreOrigin"
+        :gap="22"
+        :period="3.4"
+        :rings="3"
+        :wave-width="26"
+        :reach-scale="0.8"
+        :pointer-radius="80"
+        :pointer-strength="0.9"
+        :dot-scale="1.8"
+        :base-color="[214, 208, 194]"
+        :base-alpha="0.5"
+        :max-alpha="1"
+      />
       <div ref="card" :key="mode" class="form-card rise" style="--delay: .2s">
         <div v-if="isCustomerEntry" class="customer-brand"><span class="login-mark">序</span><strong>优惠礼遇</strong></div>
         <h2>{{ isCustomerEntry ? (mode === 'login' ? '登录领券' : '快速注册') : (mode === 'login' ? '登录' : '创建工作空间') }}</h2>
@@ -89,6 +125,7 @@
 
 <script>
 import { login, register } from '@/api/identity'
+import DotStage from '@/components/DotStage.vue'
 import IcpFooter from '@/components/IcpFooter.vue'
 import { safeReturn } from './returnTo'
 
@@ -98,13 +135,8 @@ const LOCAL_LOGIN = import.meta.env.DEV ? {
   password: import.meta.env.VITE_LOCAL_LOGIN_PASSWORD || ''
 } : { username: '', password: '' }
 
-// 点阵参数：网格间距、周期波纹间隔（秒）、交互波纹扩散速度（px/秒）
-const GAP = 22
-const PERIOD = 3.4
-const BURST_SPEED = 260
-
 export default {
-  components: { IcpFooter },
+  components: { DotStage, IcpFooter },
   data() {
     return {
       mode: 'login',
@@ -112,6 +144,7 @@ export default {
       error: '',
       remember: false,
       showPassword: false,
+      coreOrigin: null,
       form: { ...LOCAL_LOGIN },
       demo: { claimed: 1284, reach: 0, progress: 0, left: 2 * 3600 + 14 * 60 + 36, clicks: 0 }
     }
@@ -135,34 +168,19 @@ export default {
       this.remember = true
     }
     this.reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    this.start = performance.now()
-    this.bursts = []
-    this.pointer = { x: -9999, y: -9999 }
-    this.layers = [
-      { el: this.$refs.dots, host: this.$refs.scene, base: [205, 198, 182], alpha: 0.55 },
-      { el: this.$refs.dots2, host: this.$refs.dots2, base: [214, 208, 194], alpha: 0.5 }
-    ].filter(layer => layer.el && layer.host).map(layer => ({ ...layer, ctx: layer.el.getContext('2d') }))
-    if (this.layers.length) {
-      this.onPointer = event => { this.pointer = { x: event.clientX, y: event.clientY } }
-      this.onLeave = () => { this.pointer = { x: -9999, y: -9999 } }
-      window.addEventListener('pointermove', this.onPointer)
-      document.addEventListener('pointerleave', this.onLeave)
-      this.observer = new ResizeObserver(() => this.resize())
-      this.observer.observe(document.body)
-      this.resize()
-      this.frame = requestAnimationFrame(this.loop)
+    this.unmounted = false
+    if (!this.isCustomerEntry) {
+      this.syncSceneLayout()
+      this.startDemo()
     }
-    if (!this.isCustomerEntry) this.startDemo()
   },
   beforeUnmount() {
-    cancelAnimationFrame(this.frame)
+    this.unmounted = true
     cancelAnimationFrame(this.countFrame)
     clearTimeout(this.progressTimer)
+    clearTimeout(this.submitRippleTimer)
     clearInterval(this.tickTimer)
     clearInterval(this.liveTimer)
-    window.removeEventListener('pointermove', this.onPointer)
-    document.removeEventListener('pointerleave', this.onLeave)
-    if (this.observer) this.observer.disconnect()
   },
   updated() {
     // 提示条出现、模式切换会改变卡片高度，连线终点需要跟着更新
@@ -230,73 +248,20 @@ export default {
       }, 2400)
     },
 
-    /* ---------- 点阵：左右两块画布共用页面坐标，从“序”向外有序点亮 ---------- */
-    resize() {
-      if (!this.layers?.length || !this.$refs.core) return
-      const ratio = Math.min(window.devicePixelRatio || 1, 2)
-      for (const layer of this.layers) {
-        const box = layer.host.getBoundingClientRect()
-        Object.assign(layer, { x: box.left, y: box.top, w: box.width, h: box.height })
-        layer.el.width = Math.round(box.width * ratio)
-        layer.el.height = Math.round(box.height * ratio)
-        layer.ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
-      }
+    /* ---------- 点阵：左右两块 DotStage 共用页面坐标，从“序”向外有序点亮 ---------- */
+    syncSceneLayout() {
+      if (!this.$refs.core) return
       const core = this.$refs.core.getBoundingClientRect()
       this.cx = core.left
       this.cy = core.top
-      this.maxR = Math.hypot(window.innerWidth, window.innerHeight)
+      this.coreOrigin = { x: this.cx, y: this.cy }
       this.drawLinks()
       this.drawBridge()
-      this.draw(this.reduced ? 1.2 : (performance.now() - this.start) / 1000)
-    },
-    intensity(gx, gy, time) {
-      const d = Math.hypot(gx - this.cx, gy - this.cy)
-      const reach = this.maxR * 0.8
-      let value = 0
-      // 三道周期波纹交替扩散，越过面板边界继续向右侧淡出
-      for (let k = 0; k < 3; k += 1) {
-        const r = ((time / PERIOD + k / 3) % 1) * reach
-        value += Math.exp(-(((d - r) / 26) ** 2)) * (1 - r / reach)
-      }
-      // 表单交互触发的额外波纹
-      for (const b of this.bursts) {
-        const r = (time - b.t) * BURST_SPEED
-        if (r < 0) continue
-        value += Math.exp(-(((Math.hypot(gx - b.x, gy - b.y) - r) / 22) ** 2)) * Math.max(0, 1 - r / b.size) * b.power
-      }
-      value += Math.exp(-((Math.hypot(gx - this.pointer.x, gy - this.pointer.y) / 80) ** 2)) * 0.9
-      return Math.min(1, value)
-    },
-    draw(time) {
-      this.bursts = this.bursts.filter(b => (time - b.t) * BURST_SPEED <= b.size)
-      for (const layer of this.layers) {
-        const { ctx, w, h, base, alpha } = layer
-        if (!w || !h) continue
-        ctx.clearRect(0, 0, w, h)
-        // 网格按页面坐标对齐，左右两块画布的点落在同一条线上
-        const ox = (((GAP / 2 - layer.x) % GAP) + GAP) % GAP
-        const oy = (((GAP / 2 - layer.y) % GAP) + GAP) % GAP
-        for (let y = oy; y < h; y += GAP) {
-          for (let x = ox; x < w; x += GAP) {
-            const I = this.intensity(x + layer.x, y + layer.y, time)
-            const r = base[0] + (198 - base[0]) * I
-            const g = base[1] + (97 - base[1]) * I
-            const b = base[2] + (63 - base[2]) * I
-            ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${alpha + I * (1 - alpha)})`
-            ctx.beginPath()
-            ctx.arc(x, y, 1 + I * 1.8, 0, Math.PI * 2)
-            ctx.fill()
-          }
-        }
-      }
-    },
-    loop(now) {
-      if (!this.reduced && !document.hidden) this.draw((now - this.start) / 1000)
-      this.frame = requestAnimationFrame(this.loop)
     },
     burst(x, y, power, size) {
       if (this.reduced) return
-      this.bursts.push({ x, y, t: (performance.now() - this.start) / 1000, power, size })
+      this.$refs.sceneDots?.burst(x, y, power, size)
+      this.$refs.entryDots?.burst(x, y, power, size)
     },
     cardAnchor() {
       if (!this.$refs.card) return [0, 0]
@@ -311,21 +276,23 @@ export default {
       seal.classList.add('beat')
     },
     focusRipple() {
-      if (!this.layers?.length) return
+      if (this.isCustomerEntry || this.cx == null) return
       this.burst(this.cx, this.cy, 1, 1400)
       this.pulseSeal()
     },
     typeRipple() {
-      if (!this.layers?.length) return
+      if (this.isCustomerEntry) return
       const [x, y] = this.cardAnchor()
       this.burst(x, y, 0.55, 420)
     },
     submitRipple() {
-      if (!this.layers?.length) return
+      if (this.isCustomerEntry) return
       const [x, y] = this.cardAnchor()
       this.burst(x, y, 1, 1600)
-      setTimeout(() => {
-        this.burst(this.cx, this.cy, 1, 1600)
+      clearTimeout(this.submitRippleTimer)
+      this.submitRippleTimer = setTimeout(() => {
+        if (this.unmounted) return
+        if (this.cx != null) this.burst(this.cx, this.cy, 1, 1600)
         if (this.$refs.seal) this.pulseSeal()
       }, 500)
     },
@@ -333,7 +300,7 @@ export default {
     /* 业务卡片到“序”的虚线连线 */
     drawLinks() {
       const svg = this.$refs.links
-      const scene = this.$refs.scene
+      const scene = this.$refs.sceneDots?.$el
       if (!svg || !scene) return
       const boxScene = scene.getBoundingClientRect()
       const ox = this.cx - boxScene.left
@@ -373,7 +340,6 @@ export default {
 
 /* ---------- 左侧画布 ---------- */
 .scene { position: relative; overflow: hidden; border-radius: 24px; background: var(--cloud); border: 1px solid var(--line); isolation: isolate; }
-.scene > canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -2; }
 .scene::after { content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(0deg, var(--cloud) 6%, #f0eee6d0 22%, transparent 42%), linear-gradient(180deg, var(--cloud) 0%, transparent 18%); }
 
 .login-brand { position: absolute; top: 30px; left: 34px; z-index: 3; display: flex; gap: 11px; align-items: center; }
@@ -428,7 +394,7 @@ export default {
 
 /* ---------- 右侧：点阵延续 + 登录卡片 ---------- */
 .entry { position: relative; display: flex; justify-content: center; align-items: center; padding: 24px; isolation: isolate; }
-.dots2 { position: absolute; inset: -16px; width: calc(100% + 32px); height: calc(100% + 32px); z-index: -1; pointer-events: none; -webkit-mask-image: linear-gradient(90deg, #000 0%, #0009 45%, transparent 95%); mask-image: linear-gradient(90deg, #000 0%, #0009 45%, transparent 95%); }
+.entry .dots2 { position: absolute; inset: -16px; width: calc(100% + 32px); height: calc(100% + 32px); z-index: -1; pointer-events: none; -webkit-mask-image: linear-gradient(90deg, #000 0%, #0009 45%, transparent 95%); mask-image: linear-gradient(90deg, #000 0%, #0009 45%, transparent 95%); }
 .form-card { position: relative; width: min(420px, 100%); padding: 40px 40px 30px; background: #fff; border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 24px 60px -30px #5a432b55, 0 2px 8px -3px #5a432b14; }
 .form-card::before { content: ''; position: absolute; left: -5px; top: 50%; width: 9px; height: 9px; margin-top: -4.5px; border-radius: 50%; background: var(--clay); box-shadow: 0 0 0 4px #c6613f22; }
 .form-card h2 { margin: 0 0 8px; font-family: var(--serif); font-size: 34px; font-weight: 500; letter-spacing: -.01em; }

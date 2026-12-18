@@ -134,7 +134,6 @@ export default {
   beforeUnmount() { this.requestToken++; clearTimeout(this.copyTimer) },
   methods: {
     formatNumber,
-    shortName(name) { return String(name || '').split(' · ')[0] },
     readable(value) {
       if (!value) return ''
       try {

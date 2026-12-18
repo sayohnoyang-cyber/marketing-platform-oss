@@ -1,4 +1,4 @@
-export const phases = {
+const phases = {
   DRAFT: '草稿',
   WARMUP: '预热中',
   LIVE: '进行中',
@@ -7,15 +7,6 @@ export const phases = {
   PAUSED: '已暂停',
   OFFLINE: '已下线',
   CANCELLED: '已终止'
-}
-
-export const entryStates = {
-  DRAFT: '草稿',
-  RESERVE: '可预约',
-  CLAIMABLE: '可领取',
-  SOLD_OUT: '已领完',
-  ENDED: '已结束',
-  UNAVAILABLE: '不可用'
 }
 
 export function phaseText(phase) {

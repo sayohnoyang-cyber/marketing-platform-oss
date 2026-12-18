@@ -231,10 +231,6 @@ export default {
     personLimit(item) {
       try { return Math.max(1, Number(JSON.parse(item?.claimPolicy || '{}').maxClaimsPerUser || 1)) } catch { return 1 }
     },
-    dayOf(value) {
-      if (!value) return ''
-      return String(value).slice(0, 10)
-    },
     covers(item) {
       const start = String(item.usableFrom || '').slice(0,19)
       const end = String(item.usableUntil || '').slice(0,19)

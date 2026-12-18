@@ -20,18 +20,6 @@ export function deleteActivity(activityId) {
   return http.delete(`/merchant/activities/${activityId}`)
 }
 
-export function copyActivity(activityId) {
-  return http.post(`/merchant/activities/${activityId}/copy`)
-}
-
-export function attachCoupon(activityId, planId) {
-  return http.post(`/merchant/activities/${activityId}/offers`, { planId })
-}
-
-export function placeAllocation(activityId, payload) {
-  return http.post(`/merchant/activities/${activityId}/allocation`, payload)
-}
-
 export function saveOffer(activityId, payload) {
   return http.put(`/merchant/activities/${activityId}/allocation`, payload)
 }
@@ -42,14 +30,6 @@ export function mainLink(activityId) {
 
 export function openMainLink(activityId) {
   return http.post(`/merchant/activities/${activityId}/main-link`)
-}
-
-export function postponeActivity(activityId, payload) {
-  return http.post(`/merchant/activities/${activityId}/postpone`, payload)
-}
-
-export function cancelActivity(activityId) {
-  return http.post(`/merchant/activities/${activityId}/cancel`)
 }
 
 export function offlineActivity(activityId) {
@@ -80,16 +60,8 @@ export function publishActivity(activityId) {
   return http.post(`/merchant/activities/${activityId}/publish`)
 }
 
-export function pauseActivity(activityId) {
-  return http.post(`/merchant/activities/${activityId}/pause`)
-}
-
 export function addChannel(activityId, payload) {
   return http.post(`/merchant/activities/${activityId}/channels`, payload)
-}
-
-export function listChannels(activityId) {
-  return http.get(`/merchant/activities/${activityId}/channels`)
 }
 
 export function reservationCount(activityId) {
@@ -98,10 +70,6 @@ export function reservationCount(activityId) {
 
 export function activityReport(activityId) {
   return http.get(`/merchant/activities/${activityId}/report`)
-}
-
-export function activityDashboard(activityId) {
-  return http.get(`/merchant/activities/${activityId}/dashboard`)
 }
 
 export function activityReview(activityId) {

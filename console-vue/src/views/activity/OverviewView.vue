@@ -10,11 +10,21 @@
     <p v-else-if="loading" class="loading">正在读取活动…</p>
     <div v-else-if="!rows.length" class="card empty-hero"><EmptyState title="暂无活动"><router-link class="btn primary" to="/activities/new">创建活动</router-link></EmptyState></div>
     <template v-if="!loading">
-      <section v-if="current" ref="hero" class="overview-hero">
+      <DotStage
+        v-if="current"
+        ref="heroStage"
+        class="overview-hero"
+        :period="3.6"
+        :pointer-radius="76"
+        :dot-scale="1.7"
+        :base-color="[202, 196, 182]"
+        :palette="heroPalette"
+        :origin="heroCenter"
+        @resize="syncHeroLayout"
+      >
         <div class="ov-aura ov-aura-1" aria-hidden="true"></div>
         <div class="ov-aura ov-aura-2" aria-hidden="true"></div>
         <div class="ov-aura ov-aura-3" aria-hidden="true"></div>
-        <canvas ref="heroDots" class="ov-dots" aria-hidden="true"></canvas>
 
         <div class="ov-top">
           <span class="ov-label">当前聚焦活动</span>
@@ -49,7 +59,7 @@
             </div>
           </div>
 
-          <div ref="heroStage" class="ov-stage">
+          <div ref="stageArea" class="ov-stage">
             <svg ref="heroLinks" class="ov-links" aria-hidden="true"></svg>
             <div ref="orbitBox" class="ov-orbit-box" aria-hidden="true">
               <div class="ov-orbit-svg">
@@ -94,7 +104,7 @@
             </div>
           </div>
         </div>
-      </section>
+      </DotStage>
 
       <p v-if="trafficError" class="error" role="alert">{{ trafficError }} <button class="linkbtn" @click="loadTraffic">重新读取流量</button></p>
       <div class="stats traffic-stats">
@@ -173,16 +183,13 @@
 
 <script>
 import EmptyState from '@/components/EmptyState.vue'
+import DotStage from '@/components/DotStage.vue'
 import TrafficTrend from './TrafficTrend.vue'
 import { trafficOverview, listActivities } from '@/api/campaign'
 import { activityPath, clockLabel, dayRange, displayPhase, formatNumber, leftOf, phaseText, stepFor } from './format'
 
-const DOT_GAP = 20
-const WAVE_PERIOD = 3.6
-const BURST_SPEED = 260
-
 export default {
-  components: { EmptyState, TrafficTrend },
+  components: { EmptyState, DotStage, TrafficTrend },
   data() {
     return {
       period: 'today',
@@ -194,8 +201,7 @@ export default {
       current: null,
       loading: false,
       error: '',
-      now: Date.now(),
-      timer: 0
+      heroCenter: null
     }
   },
   computed: {
@@ -212,7 +218,6 @@ export default {
     },
     comparisonLabel() { return this.period === 'today' ? '较昨日同期' : '较前7日同期' },
     opening() { return this.traffic?.opening || {} },
-    scenarioLabel() { return { low: '保守场景预测', normal: '常规场景预测', high: '集中场景预测' }[this.opening.scenario] || '尚未生成预测' },
     capacityPercent() { return this.opening.qps != null && Number(this.opening.safeCapacity) > 0 ? Math.round(Number(this.opening.qps) / Number(this.opening.safeCapacity) * 100) : null },
     readinessRows() {
       const tasks = this.opening.tasks || [], stale = this.opening.stale
@@ -222,15 +227,19 @@ export default {
         return { label: row.label, ready, status: stale ? '需重新检查' : matched.some(task => task.status === 'FAILED') ? '未通过' : matched.some(task => task.status === 'UNVERIFIED') ? '未验证' : '待检查', detail: matched.map(task => task.detail).filter(Boolean).join('；') }
       })
     },
-    liveCount() { return this.rows.filter((item) => item.phase === 'LIVE' || displayPhase(item) === 'SOLDOUT').length },
-    totalClaims() { return this.rows.reduce((sum, item) => sum + (item.claimed == null ? 0 : Number(item.claimed)), 0) },
     pending() { return this.current?.pending || [] },
     shownPhase() { return displayPhase(this.current) },
-    isActivePhase() { return ['LIVE', 'WARMUP'].includes(this.shownPhase) },
     phaseTone() {
       if (this.shownPhase === 'LIVE') return 'live'
       if (this.shownPhase === 'WARMUP') return 'warmup'
       return 'muted'
+    },
+    heroPalette() {
+      return {
+        live: [[91, 112, 64], [198, 97, 63]],
+        warmup: [[184, 126, 24], [82, 126, 168]],
+        muted: [[124, 120, 112], [82, 126, 168]]
+      }[this.phaseTone] || [[91, 112, 64], [198, 97, 63]]
     },
     stateText() {
       const phase = this.shownPhase
@@ -261,32 +270,19 @@ export default {
   },
   created() {
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    this.heroStart = performance.now()
-    this.heroBursts = []
-    this.heroPointer = { x: -999, y: -999 }
-    this.heroCenter = { x: 0, y: 0 }
     this.load()
   },
   beforeUnmount() {
-    window.clearInterval(this.timer)
     this.trafficRequestToken++
-    this.teardownHeroMotion()
   },
   watch: {
     current(value, previous) {
       this.$emit('spotlight', value)
       this.loadTraffic()
       this.$nextTick(() => {
-        if (!value) {
-          this.teardownHeroMotion()
-          return
-        }
-        if (!this.heroInitialized) {
-          this.initHeroMotion()
-        } else {
-          this.drawHeroLinks()
-          if (previous) this.triggerHeroRipple()
-        }
+        if (!value) return
+        this.syncHeroLayout()
+        if (previous) this.triggerHeroRipple()
       })
     },
     period() { this.loadTraffic() }
@@ -323,15 +319,6 @@ export default {
       return '高级保障'
     },
     rangeText: dayRange,
-    countdown(value) {
-      const end = new Date(String(value).replace(' ', 'T')).getTime()
-      const diff = Math.max(0, end - this.now)
-      const hours = Math.floor(diff / 3600000)
-      const minutes = Math.floor(diff / 60000) % 60
-      const seconds = Math.floor(diff / 1000) % 60
-      const pad = (n) => String(n).padStart(2, '0')
-      return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`
-    },
     async load() {
       this.loading = true
       this.error = ''
@@ -349,102 +336,20 @@ export default {
       }
     },
 
-    /* ---------- Hero 点阵、波纹与轨道连线 ---------- */
-    initHeroMotion() {
-      const hero = this.$refs.hero
-      if (!hero || this.heroInitialized) return
-      this.heroInitialized = true
-      this.onHeroMove = event => {
-        const box = hero.getBoundingClientRect()
-        this.heroPointer = { x: event.clientX - box.left, y: event.clientY - box.top }
-      }
-      this.onHeroLeave = () => { this.heroPointer = { x: -999, y: -999 } }
-      hero.addEventListener('pointermove', this.onHeroMove)
-      hero.addEventListener('pointerleave', this.onHeroLeave)
-      this.heroObserver = new ResizeObserver(() => this.resizeHero())
-      this.heroObserver.observe(hero)
-      this.resizeHero()
-      const loop = now => {
-        if (!this.reducedMotion && !document.hidden) this.drawHeroDots((now - this.heroStart) / 1000)
-        this.heroFrame = requestAnimationFrame(loop)
-      }
-      this.heroFrame = requestAnimationFrame(loop)
-    },
-    teardownHeroMotion() {
-      if (!this.heroInitialized) return
-      this.heroInitialized = false
-      cancelAnimationFrame(this.heroFrame)
-      if (this.heroObserver) this.heroObserver.disconnect()
-      const hero = this.$refs.hero
-      if (hero && this.onHeroMove) {
-        hero.removeEventListener('pointermove', this.onHeroMove)
-        hero.removeEventListener('pointerleave', this.onHeroLeave)
-      }
-    },
-    resizeHero() {
-      const hero = this.$refs.hero
-      const canvas = this.$refs.heroDots
+    /* ---------- Hero 轨道连线与切换波纹 ---------- */
+    syncHeroLayout() {
+      const hero = this.$refs.heroStage?.$el
       const orbitBox = this.$refs.orbitBox
-      if (!hero || !canvas || !orbitBox) return
-      const ratio = Math.min(window.devicePixelRatio || 1, 2)
-      const box = hero.getBoundingClientRect()
-      this.heroSize = { w: box.width, h: box.height }
-      canvas.width = Math.round(box.width * ratio)
-      canvas.height = Math.round(box.height * ratio)
-      const ctx = canvas.getContext('2d')
-      ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
-      const ob = orbitBox.getBoundingClientRect()
-      this.heroCenter = { x: ob.left - box.left, y: ob.top - box.top }
-      this.drawHeroLinks()
-      this.drawHeroDots(this.reducedMotion ? 1.1 : (performance.now() - this.heroStart) / 1000)
-    },
-    drawHeroDots(time) {
-      const canvas = this.$refs.heroDots
-      if (!canvas || !this.heroSize?.w || !this.heroSize?.h) return
-      const { w, h } = this.heroSize
-      const { x: cx, y: cy } = this.heroCenter
-      const { x: px, y: py } = this.heroPointer
-      const ctx = canvas.getContext('2d')
-      this.heroBursts = this.heroBursts.filter(b => (time - b.t) * BURST_SPEED <= b.size)
-      const pal = {
-        live: [[91, 112, 64], [198, 97, 63]],
-        warmup: [[184, 126, 24], [82, 126, 168]],
-        muted: [[124, 120, 112], [82, 126, 168]]
-      }[this.phaseTone] || [[91, 112, 64], [198, 97, 63]]
-      ctx.clearRect(0, 0, w, h)
-      const maxR = Math.hypot(w, h) * 0.72
-      for (let y = DOT_GAP / 2; y < h; y += DOT_GAP) {
-        for (let x = DOT_GAP / 2; x < w; x += DOT_GAP) {
-          const d = Math.hypot(x - cx, y - cy)
-          const r1 = ((time / WAVE_PERIOD) % 1) * maxR
-          const r2 = ((time / WAVE_PERIOD + 0.5) % 1) * maxR
-          let i1 = Math.exp(-(((d - r1) / 24) ** 2)) * (1 - r1 / maxR)
-          let i2 = Math.exp(-(((d - r2) / 24) ** 2)) * (1 - r2 / maxR)
-          for (const b of this.heroBursts) {
-            const r = (time - b.t) * BURST_SPEED
-            if (r >= 0) i1 += Math.exp(-(((Math.hypot(x - b.x, y - b.y) - r) / 22) ** 2)) * Math.max(0, 1 - r / b.size) * b.power
-          }
-          const mouse = Math.exp(-((Math.hypot(x - px, y - py) / 76) ** 2)) * 0.85
-          i1 = Math.min(1, i1 + mouse * 0.6)
-          i2 = Math.min(1, i2 + mouse * 0.4)
-          const intensity = Math.min(1, i1 + i2)
-          const w1 = intensity > 0 ? i1 / (i1 + i2) : 0.5
-          const tr = pal[0][0] * w1 + pal[1][0] * (1 - w1)
-          const tg = pal[0][1] * w1 + pal[1][1] * (1 - w1)
-          const tb = pal[0][2] * w1 + pal[1][2] * (1 - w1)
-          const r = 202 + (tr - 202) * intensity
-          const g = 196 + (tg - 196) * intensity
-          const b = 182 + (tb - 182) * intensity
-          ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${0.42 + intensity * 0.54})`
-          ctx.beginPath()
-          ctx.arc(x, y, 1 + intensity * 1.7, 0, Math.PI * 2)
-          ctx.fill()
-        }
+      if (hero && orbitBox) {
+        const box = hero.getBoundingClientRect()
+        const ob = orbitBox.getBoundingClientRect()
+        this.heroCenter = { x: ob.left - box.left, y: ob.top - box.top }
       }
+      this.drawHeroLinks()
     },
     drawHeroLinks() {
       const svg = this.$refs.heroLinks
-      const stage = this.$refs.heroStage
+      const stage = this.$refs.stageArea
       const orbitBox = this.$refs.orbitBox
       if (!svg || !stage || !orbitBox) return
       const stageBox = stage.getBoundingClientRect()
@@ -462,10 +367,9 @@ export default {
     },
     triggerHeroRipple() {
       if (this.reducedMotion) return
-      this.heroBursts.push({
-        x: this.heroCenter.x,
-        y: this.heroCenter.y,
-        t: (performance.now() - this.heroStart) / 1000,
+      this.$refs.heroStage?.burst({
+        x: this.heroCenter?.x,
+        y: this.heroCenter?.y,
         power: 1,
         size: 900
       })
@@ -482,6 +386,7 @@ export default {
 
 <style scoped>
 .overview-hero {
+  --dot-stage-z: -3;
   position: relative;
   overflow: hidden;
   border-radius: 22px;
@@ -496,7 +401,6 @@ export default {
 .ov-aura-1 { width: 380px; height: 320px; left: -60px; bottom: -120px; background: radial-gradient(circle, #6a9bcc36, transparent 70%); }
 .ov-aura-2 { width: 420px; height: 340px; right: 12%; top: -110px; background: radial-gradient(circle, #c6613f2b, transparent 70%); }
 .ov-aura-3 { width: 340px; height: 300px; right: -40px; bottom: -100px; background: radial-gradient(circle, #788c5d36, transparent 70%); }
-.ov-dots { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -3; }
 .overview-hero::after {
   content: '';
   position: absolute;

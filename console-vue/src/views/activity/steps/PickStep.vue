@@ -95,10 +95,6 @@ export default {
       handler() { this.form = this.blank() }
     }
   },
-  beforeRouteUpdate() { return this.confirmLeave() },
-  beforeRouteLeave() {
-    return this.confirmLeave()
-  },
   created() {
     this.load()
   },
@@ -126,14 +122,6 @@ export default {
         return 1
       }
     },
-    face(item) {
-      const amount = ruleAmount(item.benefitPolicy)
-      let terms = ''
-      try { terms = JSON.parse(item.benefitPolicy || '{}').minSpend || '' } catch { terms = '' }
-      if (terms && amount) return `满 ${terms} 减 ${amount}`
-      if (amount) return `最高优惠 ${amount} 元`
-      return '优惠规则见券模板'
-    },
     choose(item) {
       if (!this.covers(item)) return
       this.candidate = item
@@ -158,10 +146,6 @@ export default {
       this.form = this.blank()
       this.message = ''
       this.failed = false
-    },
-    confirmLeave() {
-      if (!this.dirty) return true
-      return window.confirm('投放草稿还没保存，确定离开？')
     },
     beforeUnload(event) {
       if (!this.dirty) return
