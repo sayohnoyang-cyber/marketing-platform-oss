@@ -5,6 +5,10 @@ import { me } from '@/api/identity'
 // 首次进入或刷新页面时单飞同步一次服务端身份，避免长期盲信 localStorage 过期角色缓存
 let profileSyncPromise = null
 
+function hasValidProfile(profile) {
+  return Boolean(profile && profile.userId)
+}
+
 async function ensureProfileSynced() {
   if (!store.state.token || store.state.profileSynced) {
     return store.state.profile
@@ -90,8 +94,13 @@ router.beforeEach(async (to) => {
   if (!store.state.token) {
     return { path: '/login', query: { expired: '1', return: to.fullPath } }
   }
+  // /api/identity/me 失败且本地无有效 profile 时禁止 Fail-Open 放行，安全降级回登录页
+  if (!hasValidProfile(profile)) {
+    store.commit('clearSession')
+    return { path: '/login', query: { expired: '1', return: to.fullPath } }
+  }
   // 普通领券用户不允许进入商家工作台路由，自动引导至个人券包
-  if (profile && !profile.merchantId && to.name !== 'my-coupons') {
+  if (!profile.merchantId && to.name !== 'my-coupons') {
     return { path: '/my-coupons' }
   }
   return true

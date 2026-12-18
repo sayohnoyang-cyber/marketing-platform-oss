@@ -87,7 +87,7 @@
           </DotStage>
           <div class="card rc">
             <h3>即将到期</h3>
-            <p v-if="!soon.length" class="muted">还没有券模板。</p>
+            <p v-if="!soon.length" class="muted">暂无即将到期的生效中券模板。</p>
             <div v-for="item in soon" :key="item.id" class="checkrow"><span>{{ item.title }}</span><b class="expire-date">{{ shortEnd(item) }} 到期</b></div>
           </div>
 
@@ -102,8 +102,8 @@
         <label class="field">每人限领<input v-model.number="form.limit" type="number" min="1" required /></label>
         <label class="field">券类型<select v-model="form.type"><option value="amount_off">立减券</option><option value="amount_off_over">满减券</option><option value="percent_off">折扣券</option></select></label>
         <label v-if="form.type === 'percent_off'" class="field">折扣（例如 8.5 折）<input v-model.number="form.discount" type="number" min="0.1" max="9.9" step="0.1" required /></label>
-        <label v-if="form.type !== 'amount_off'" class="field">使用门槛<input v-model.trim="form.terms" required /></label>
-        <label class="field">单张最高优惠<input v-model.trim="form.amount" required /></label>
+        <label v-if="form.type !== 'amount_off'" class="field">使用门槛<input v-model.trim="form.terms" inputmode="decimal" required /></label>
+        <label class="field">单张最高优惠<input v-model.trim="form.amount" inputmode="decimal" required /></label>
         <label class="field">生效开始<input v-model="form.validStart" type="datetime-local" required /></label>
         <label class="field">使用截止<input v-model="form.validEnd" type="datetime-local" required /></label>
         <label class="field">领取后有效期<select v-model="form.validityMode"><option value="template">跟随券使用截止时间</option><option value="hours">领取后固定小时内有效</option></select></label>
@@ -133,8 +133,8 @@
         <label class="field">名称<input v-model.trim="editForm.title" required maxlength="256" /></label>
         <label class="field">每人总限领<input v-model.number="editForm.limit" type="number" min="1" step="1" required /></label>
         <label v-if="editTarget.benefitKind === 'percent_off'" class="field">折扣（例如 8.5 折）<input v-model.number="editForm.discount" type="number" min="0.1" max="9.9" step="0.1" :disabled="editRuleLocked" required /></label>
-        <label v-if="editTarget.benefitKind !== 'amount_off'" class="field">使用门槛（元）<input v-model.trim="editForm.terms" :disabled="editRuleLocked" required /></label>
-        <label class="field">单张最高优惠（元）<input v-model.trim="editForm.amount" :disabled="editRuleLocked" required /></label>
+        <label v-if="editTarget.benefitKind !== 'amount_off'" class="field">使用门槛（元）<input v-model.trim="editForm.terms" inputmode="decimal" :disabled="editRuleLocked" required /></label>
+        <label class="field">单张最高优惠（元）<input v-model.trim="editForm.amount" inputmode="decimal" :disabled="editRuleLocked" required /></label>
         <label class="field">生效开始<input v-model="editForm.validStart" type="datetime-local" required /></label>
         <label class="field">使用截止<input v-model="editForm.validEnd" type="datetime-local" required /></label>
         <label class="field">领取后有效期<select v-model="editForm.validityMode" :disabled="editRuleLocked"><option value="template">跟随券使用截止时间</option><option value="hours">领取后固定小时内有效</option></select></label>
@@ -199,7 +199,15 @@ export default {
       return Math.round((this.totalPut / this.totalIssue) * 100)
     },
     soon() {
-      return [...this.records].sort((a, b) => String(a.usableUntil).localeCompare(String(b.usableUntil))).slice(0, 3)
+      const now = Date.now()
+      return this.records
+        .filter((item) => {
+          if (item.status !== 'open' || !item.usableUntil) return false
+          const endMs = Date.parse(String(item.usableUntil).replace(' ', 'T'))
+          return Number.isFinite(endMs) && endMs > now
+        })
+        .sort((a, b) => String(a.usableUntil).localeCompare(String(b.usableUntil)))
+        .slice(0, 3)
     },
     // 判断当前编辑中的券模板是否已有活动投放或发券记录，据此锁定核心优惠规则
     editRuleLocked() {
@@ -258,7 +266,48 @@ export default {
       const pad = (value) => String(value).padStart(2, '0')
       return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
     },
+    validateCouponForm({ type, terms, amount, discount, validStart, validEnd, ruleLocked = false }) {
+      const startTime = fromLocalInput(validStart)
+      const endTime = fromLocalInput(validEnd)
+      if (!startTime || !endTime || endTime <= startTime) {
+        return '使用截止时间必须晚于生效开始时间'
+      }
+      if (ruleLocked) return ''
+      const moneyPattern = /^\d+(\.\d{1,2})?$/
+      const amountText = String(amount ?? '').trim()
+      if (!moneyPattern.test(amountText) || Number(amountText) <= 0) {
+        return '单张最高优惠须为大于 0 的数字（最多两位小数）'
+      }
+      if (type !== 'amount_off') {
+        const termsText = String(terms ?? '').trim()
+        if (!moneyPattern.test(termsText)) {
+          return '使用门槛须为合法的非负金额（最多两位小数）'
+        }
+        if (type === 'amount_off_over' && (Number(termsText) <= 0 || Number(termsText) < Number(amountText))) {
+          return '满减券的使用门槛须大于 0 且不小于单张最高优惠'
+        }
+      }
+      if (type === 'percent_off') {
+        const d = Number(discount)
+        if (!Number.isFinite(d) || d < 0.1 || d > 9.9) {
+          return '折扣须在 0.1 至 9.9 折之间'
+        }
+      }
+      return ''
+    },
     async create() {
+      const validationError = this.validateCouponForm({
+        type: this.form.type,
+        terms: this.form.terms,
+        amount: this.form.amount,
+        discount: this.form.discount,
+        validStart: this.form.validStart,
+        validEnd: this.form.validEnd
+      })
+      if (validationError) {
+        this.formError = validationError
+        return
+      }
       this.saving = true
       this.formError = ''
       try {
@@ -329,6 +378,19 @@ export default {
     },
     async submitEdit() {
       if (this.saving || !this.editTarget) return
+      const validationError = this.validateCouponForm({
+        type: this.editTarget.benefitKind,
+        terms: this.editForm.terms,
+        amount: this.editForm.amount,
+        discount: this.editForm.discount,
+        validStart: this.editForm.validStart,
+        validEnd: this.editForm.validEnd,
+        ruleLocked: this.editRuleLocked
+      })
+      if (validationError) {
+        this.formError = validationError
+        return
+      }
       this.saving = true
       this.formError = ''
       let prevBenefit = {}

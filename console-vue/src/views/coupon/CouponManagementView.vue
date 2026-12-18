@@ -140,8 +140,14 @@
 </template>
 
 <script>
-import http from '@/api/http'
-import { listMerchantRedemptions } from '@/api/coupon'
+import {
+  completeMerchantVoucher,
+  getMerchantVoucher,
+  listMerchantRedemptions,
+  quoteMerchantVoucher,
+  redeemMerchantVoucher,
+  refundMerchantVoucher
+} from '@/api/coupon'
 import EmptyState from '@/components/EmptyState.vue'
 import StudioModal from '@/components/StudioModal.vue'
 import { clockLabel, couponRuleText } from '@/views/activity/format'
@@ -193,7 +199,7 @@ export default {
     async lookup() {
       if (this.loading || this.saving) return
       this.coupon = null; this.error = ''; this.notice = ''; this.loading = true
-      try { this.coupon = (await http.get(`/merchant/vouchers/${this.code}`)).data }
+      try { this.coupon = (await getMerchantVoucher(this.code)).data }
       catch (error) { this.error = error?.message || '查询失败' }
       finally { this.loading = false }
     },
@@ -252,7 +258,7 @@ export default {
       const token = ++this.quoteToken
       this.quoting = true; this.formError = ''; this.quoteDiscount = null
       try {
-        const res = await http.post(`/merchant/vouchers/${this.coupon.id}/quote`, {
+        const res = await quoteMerchantVoucher(this.coupon.id, {
           orderNo: this.directForm.orderNo || 'QUOTE',
           orderAmount: this.directForm.orderAmount,
           goodsNumber: null
@@ -268,12 +274,12 @@ export default {
       if (this.saving) return
       this.saving = true; this.formError = ''
       try {
-        await http.post(`/merchant/vouchers/${this.coupon.id}/redeem`, {
+        await redeemMerchantVoucher(this.coupon.id, {
           orderNo: this.directForm.orderNo,
           orderAmount: this.directForm.orderAmount,
           goodsNumber: null
         })
-        this.coupon = (await http.get(`/merchant/vouchers/${this.coupon.id}`)).data
+        this.coupon = (await getMerchantVoucher(this.coupon.id)).data
         this.closeDirect(); this.notice = '已核销'
         this.loadRedemptions(1)
       } catch (error) { this.formError = error?.message || '核销失败' }
@@ -290,12 +296,18 @@ export default {
       if (this.saving || !this.targetVoucherId) return
       this.saving = true; this.formError = ''
       try {
-        await http.post(`/merchant/vouchers/${this.targetVoucherId}/${this.dialog}`, {
-          orderNo: this.selected.orderNo,
-          ...(this.dialog === 'refund' ? { refundAmount: this.refundAmount } : {})
-        })
+        if (this.dialog === 'refund') {
+          await refundMerchantVoucher(this.targetVoucherId, {
+            orderNo: this.selected.orderNo,
+            refundAmount: this.refundAmount
+          })
+        } else {
+          await completeMerchantVoucher(this.targetVoucherId, {
+            orderNo: this.selected.orderNo
+          })
+        }
         if (this.coupon && String(this.coupon.id) === String(this.targetVoucherId)) {
-          this.coupon = (await http.get(`/merchant/vouchers/${this.targetVoucherId}`)).data
+          this.coupon = (await getMerchantVoucher(this.targetVoucherId)).data
         }
         this.dialog = ''; this.notice = '操作已保存'
         this.loadRedemptions(this.ledgerPage)

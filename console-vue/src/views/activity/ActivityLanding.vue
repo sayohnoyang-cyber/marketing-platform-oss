@@ -16,6 +16,7 @@
 
 <script>
 import http from '@/api/http'
+import { claimActivityCouponAsync, getActivityClaimStatus } from '@/api/coupon'
 import { requestId } from '@/lib/requestId.mjs'
 import { personalState, refreshDelay } from './landingState.mjs'
 import CouponPhone from './CouponPhone.vue'
@@ -134,7 +135,7 @@ export default {
             this.claimRequestId = requestId()
             try { sessionStorage.setItem(this.pendingKey, this.claimRequestId) } catch { /* 当前页面保留幂等编号。 */ }
           }
-          const resp = await http.post(`/user/activities/${this.entry.activityId}/claims/async`, { planId: this.entry.planId, requestId: this.claimRequestId, credential: this.entry.credential })
+          const resp = await claimActivityCouponAsync(this.entry.activityId, this.entry.planId, this.claimRequestId, this.entry.credential)
           if (!current()) return
           let ticket = resp.data || {}
           if (ticket.status === 'RESERVED' || ticket.status === 'PENDING') {
@@ -148,7 +149,8 @@ export default {
             await this.load()
           } else if (ticket.status === 'FAILED') {
             try { sessionStorage.removeItem(this.pendingKey) } catch { /* 存储可能被浏览器禁用。 */ }
-            this.claimRequestId = ''; this.message = '本场抢券人数较多或已领完，请重试'
+            this.claimRequestId = ''
+            this.message = ticket.failureReason || ticket.message || '本场抢券人数较多或已领完，请重试'
           } else {
             this.message = '排队处理中，请稍后刷新查看'
           }
@@ -173,7 +175,7 @@ export default {
       for (let i = 0; i < 20; i++) {
         await new Promise((resolve) => setTimeout(resolve, 250))
         if (!isCurrent()) return {}
-        const res = await http.get(`/user/activities/${activityId}/claims/${encodeURIComponent(reqId)}`, { params: { planId } })
+        const res = await getActivityClaimStatus(activityId, reqId, planId)
         const data = res.data || {}
         if (data.status === 'SUCCESS' || data.status === 'FAILED') return data
       }
@@ -188,5 +190,6 @@ export default {
 .landing-source { color: var(--muted); font-size: 12px; text-align: center; margin: 22px 0 10px; }
 .landing-refresh { display: block; margin: 12px auto 0; }
 .landing-icp { margin-top: 28px; }
+.landing-icp:empty { display: none; }
 @media (max-width: 480px) { .landing { padding: 20px 12px; } }
 </style>

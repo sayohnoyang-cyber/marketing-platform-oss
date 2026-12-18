@@ -104,8 +104,10 @@ async function landingHarness(post, storage = new Map(), get = async () => ({ da
   const text = await readFile(new URL('../src/views/activity/ActivityLanding.vue', import.meta.url), 'utf8')
   const script = text.match(/<script>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '').replace('export default', 'return')
   const storageApi = { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) }
-  const options = Function('http', 'requestId', 'personalState', 'refreshDelay', 'CouponPhone', 'IcpFooter', 'couponFace', 'couponRuleText', 'clockLabel', 'phaseText', 'sessionStorage', 'document', script)(
-    { post, get }, requestId, personalState, refreshDelay, {}, {}, () => '', () => '', () => '', () => '', storageApi, { hidden: true })
+  const claimActivityCouponAsync = (activityId, planId, reqId, credential) => post(`/user/activities/${activityId}/claims/async`, { planId, requestId: reqId, credential })
+  const getActivityClaimStatus = (activityId, reqId, planId) => get(`/user/activities/${activityId}/claims/${encodeURIComponent(reqId)}`, { params: { planId } })
+  const options = Function('http', 'claimActivityCouponAsync', 'getActivityClaimStatus', 'requestId', 'personalState', 'refreshDelay', 'CouponPhone', 'IcpFooter', 'couponFace', 'couponRuleText', 'clockLabel', 'phaseText', 'sessionStorage', 'document', script)(
+    { post, get }, claimActivityCouponAsync, getActivityClaimStatus, requestId, personalState, refreshDelay, {}, {}, () => '', () => '', () => '', () => '', storageApi, { hidden: true })
   const vm = { ...options.data(), $store: { state: { token: 'test', profile: { userId: '9' } } }, $route: { params: { id: '1' }, query: {}, fullPath: '/a/1' } }
   for (const [key, value] of Object.entries(options.methods)) vm[key] = value.bind(vm)
   for (const [key, value] of Object.entries(options.computed)) Object.defineProperty(vm, key, { get: () => value.call(vm) })
@@ -209,6 +211,22 @@ test('landing disables action and shows eligibilityReason when signed-in user is
   await vm.load()
   assert.equal(vm.canAct, false)
   assert.equal(vm.actionText, '本活动仅限新用户参与')
+})
+
+test('landing shows backend failureReason or message on async claim failure and falls back gracefully', async () => {
+  const post = async (path) => {
+    if (path.endsWith('/claims/async')) return { data: { status: 'RESERVED' } }
+    return { data: { activityId: '1', planId: '2', action: 'CLAIM', personalClaimed: 0, maxClaimsPerUser: 2, credential: 'valid' } }
+  }
+  const vmWithReason = await landingHarness(post, new Map(), async () => ({ data: { status: 'FAILED', failureReason: '每人限领 1 张，已达领取上限' } }))
+  await vmWithReason.load()
+  await vmWithReason.act()
+  assert.equal(vmWithReason.message, '每人限领 1 张，已达领取上限')
+
+  const vmFallback = await landingHarness(post, new Map(), async () => ({ data: { status: 'FAILED' } }))
+  await vmFallback.load()
+  await vmFallback.act()
+  assert.equal(vmFallback.message, '本场抢券人数较多或已领完，请重试')
 })
 
 test('all imported functions called in Vue templates are exposed in methods', async () => {

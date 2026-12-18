@@ -67,7 +67,9 @@ export default {
           newPassword: this.pwdForm.newPassword
         })
         this.pwdForm = { oldPassword: '', newPassword: '', confirmPassword: '' }
-        this.pwdNotice = '密码已更新，下次登录请使用新密码'
+        // 后端改密后会吊销旧令牌，清理本地会话并引导重新登录，避免后续请求触发 401 强踢
+        this.$store.commit('clearSession')
+        await this.$router.replace({ path: '/login', query: { passwordChanged: '1' } })
       } catch (error) {
         this.pwdError = error?.message || '密码修改失败'
       } finally {

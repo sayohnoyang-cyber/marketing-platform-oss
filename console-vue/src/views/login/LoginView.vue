@@ -93,6 +93,7 @@
         <p class="sub">{{ isCustomerEntry ? (mode === 'login' ? '登录后即可领取并保存本场优惠券。' : '创建账号后即可立即参与活动领券。') : (mode === 'login' ? '欢迎回来，继续今天的活动安排。' : '几步完成设置，开始筹备第一场活动。') }}</p>
 
         <p v-if="error" class="notice error" role="alert"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>{{ error }}</p>
+        <p v-else-if="passwordChanged && mode === 'login'" class="notice info" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 12l2 2 4-4"/></svg>密码已更新，请使用新密码重新登录。</p>
         <p v-else-if="expired && mode === 'login'" class="notice info" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>登录已过期，请重新登录。</p>
 
         <form @submit.prevent="submit">
@@ -156,6 +157,9 @@ export default {
     expired() {
       return this.$route.query.expired === '1'
     },
+    passwordChanged() {
+      return this.$route.query.passwordChanged === '1'
+    },
     countdown() {
       const s = this.demo.left
       return [s / 3600 | 0, s % 3600 / 60 | 0, s % 60].map(n => String(n).padStart(2, '0')).join(':')
@@ -207,9 +211,10 @@ export default {
         } else if (this.mode === 'login') {
           localStorage.removeItem(USERNAME_KEY)
         }
-        this.$store.commit('setSession', { token: response.data.token, profile: response.data })
+        const { token, ...profile } = response.data || {}
+        this.$store.commit('setSession', { token, profile })
         const back = safeReturn(this.$route.query.return)
-        const merchant = response.data.merchantId
+        const merchant = profile.merchantId
         if (back && back.startsWith('/a/')) {
           this.$router.push(back)
         } else if (merchant) {
@@ -425,6 +430,7 @@ export default {
 .switch button { padding: 4px; color: var(--clay); font-size: 13px; font-weight: 500; }
 .switch button:hover:not(:disabled) { color: var(--clayd); text-decoration: underline; text-underline-offset: 4px; }
 .login-icp { margin-top: 22px; text-align: center; }
+.login-icp:empty { display: none; }
 
 .bridge { position: fixed; inset: 0; z-index: 4; width: 100vw; height: 100vh; pointer-events: none; }
 .bridge :deep(.track) { fill: none; stroke: #c6613f; stroke-opacity: .14; stroke-width: 6; stroke-linecap: round; }
