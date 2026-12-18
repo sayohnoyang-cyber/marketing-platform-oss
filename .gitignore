@@ -9,8 +9,25 @@ logs/
 node_modules/
 dist/
 *.local
+__pycache__/
+*.pyc
 
+# 压测与临时报告产物
+jmeter.log
+*.jtl
+
+# 备份、证书与私钥
+backups/
+*.pem
+*.key
+
+# 部署运行时生成的覆盖配置
+compose.deploy.yml
+docker-compose.https.yml
+
+# 本地配置与环境变量
 application-local.yaml
 .env
 .env.*
+*.env.local
 !.env.example

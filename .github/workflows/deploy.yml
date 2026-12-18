@@ -1,18 +1,57 @@
-# Example production deploy workflow. It does not hard-code a server address.
+# Example CI & production deploy workflow. It does not hard-code a server address or personal domain.
 # Configure GitHub Actions secrets: DEPLOY_HOST, DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS.
+# Optional repository variable: PUBLIC_SHORTLINK_ORIGIN (e.g. https://example.com).
 # Change the SSH User (currently "root") to a dedicated deploy account if you can.
-name: Deploy
+name: CI & Deploy
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
 
 concurrency:
-  group: deploy-production
+  group: deploy-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  unit-test:
+    name: 后端单元测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: 运行后端单元测试
+        run: |
+          chmod +x mvnw
+          ./mvnw -B -ntp test
+
+  frontend-test:
+    name: 前端模型测试与构建验证
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: console-vue/package-lock.json
+      - name: 运行前端测试与构建
+        working-directory: console-vue
+        env:
+          VITE_PUBLIC_SHORTLINK_ORIGIN: ${{ vars.PUBLIC_SHORTLINK_ORIGIN || '' }}
+        run: |
+          npm ci
+          npm run test:models
+          npm run build
+
   integration:
     name: 验证真实 MySQL 与 Redis 链路
     runs-on: ubuntu-latest
@@ -45,18 +84,20 @@ jobs:
           MARKETING_IT: 'true'
           MYSQL_PASSWORD: ci-test-only
           REDIS_PORT: '6379'
-        run: ./mvnw -B -ntp -pl marketing-app -am test '-Dtest=*IT' -Dsurefire.failIfNoSpecifiedTests=false
-
-      - name: 验证库存预热与重复执行
-        run: bash deploy/test-redis-cutover.sh
+        run: |
+          chmod +x mvnw
+          ./mvnw -B -ntp -pl marketing-app -am test '-Dtest=*IT' -Dsurefire.failIfNoSpecifiedTests=false
+      - name: 验证 Nginx 渲染脚本测试
+        run: python3 deploy/nginx/test_render.py
 
   deploy:
-    needs: integration
-    if: github.repository == 'sayohnoyang-cyber/marketing-platform-oss'
+    needs: [unit-test, frontend-test, integration]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
       DEPLOY_DIR: /opt/marketing-platform
+      DEPLOY_REPOSITORY: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
 
@@ -69,7 +110,7 @@ jobs:
       - name: Build backend jar
         run: |
           chmod +x mvnw
-          ./mvnw -B -ntp package
+          ./mvnw -B -ntp -DskipTests package
           ls -lh marketing-app/target/*.jar
 
       - uses: actions/setup-node@v4
@@ -81,8 +122,8 @@ jobs:
       - name: Build frontend
         working-directory: console-vue
         env:
-          # 短链展示用规范域名。证书启用前，HTTP 直连 IP 仍然可用。
-          VITE_PUBLIC_SHORTLINK_ORIGIN: https://sayohno.cn
+          # 短链展示用规范域名，通过仓库变量 PUBLIC_SHORTLINK_ORIGIN 配置；留空时默认使用当前访问来源。
+          VITE_PUBLIC_SHORTLINK_ORIGIN: ${{ vars.PUBLIC_SHORTLINK_ORIGIN || '' }}
         run: |
           npm ci
           npm run test:models
@@ -96,9 +137,8 @@ jobs:
           cp -r console-vue/dist bundle/dist
           cp marketing-app/src/main/resources/db/V*.sql bundle/db/
           cp deploy/remote-deploy.sh bundle/remote-deploy.sh
-          cp deploy/redis-cutover.sh bundle/redis-cutover.sh
           cp -r deploy/nginx bundle/nginx
-          echo "${GITHUB_SHA}" > bundle/sha
+          echo "${DEPLOY_REPOSITORY}@${GITHUB_SHA}" > bundle/sha
 
       - name: Configure SSH
         run: |

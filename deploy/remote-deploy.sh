@@ -4,7 +4,6 @@
 #   回滚:  bash /opt/marketing-platform/deploy.sh rollback
 # 只替换 app.jar 和前端 dist，补跑未执行过的 db/V*.sql；不动 .env、MySQL/Redis 数据卷和 backups。
 # 若已运行过 nginx/enable-https.sh，顺带刷新 HTTPS 的 nginx 配置；证书和 .env 仍不改。
-# 本版本额外在迁移后预热 offer:* Redis 键，并在新版本健康后删除旧 coupon:*；详见 deploy/redis-cutover.sh。
 set -euo pipefail
 MODE=${1:-deploy}
 SHA=${2:-manual}
@@ -104,25 +103,8 @@ if [ ${#pending[@]} -gt 0 ]; then
   done
 fi
 cp "$IN"/db/V*.sql db/
-if [ -f "$IN/redis-cutover.sh" ]; then
-  mkdir -p "$BASE/deploy"
-  cp "$IN/redis-cutover.sh" "$BASE/deploy/redis-cutover.sh"
-  chmod +x "$BASE/deploy/redis-cutover.sh"
-fi
 
-# 2b. Redis 预热：写 offer:* 库存与限领。必须在切换 jar 之前，避免新版本按空计数放行超领。
-# 失败则不切换应用。若本次已跑完 V012+，旧应用可能已无法访问新表结构，需要尽快修好后重跑预热并完成发布。
-if [ -x "$BASE/deploy/redis-cutover.sh" ]; then
-  echo "执行 Redis 键切换预热"
-  RELEASE_SHA="$SHA" bash "$BASE/deploy/redis-cutover.sh" --base "$BASE" --warm || {
-    echo "Redis 预热失败，中止发布（应用尚未切换）"
-    echo "若本次已执行 V012+ 迁移，请排查后手动执行: bash $BASE/deploy/redis-cutover.sh --warm"
-    echo "再重新发布以切换应用。"
-    exit 1
-  }
-fi
-
-# 3. 切换版本并等待健康；失败自动回滚（回滚 jar，不会回滚已执行的迁移或 Redis 预热）
+# 3. 切换版本并等待健康；失败自动回滚（回滚 jar，不会回滚已执行的迁移）
 activate "$IN"
 if ! wait_healthy; then
   echo "新版本健康检查失败，自动回滚"; run_compose logs --tail 120 app || true
@@ -132,14 +114,6 @@ fi
 run_compose exec -T nginx nginx -s reload
 echo "$SHA" > .deployed-sha
 cp "$IN/remote-deploy.sh" "$BASE/deploy.sh" 2>/dev/null || true
-
-# 3b. 新版本已健康后再删旧 coupon:*；失败不回滚（新应用不再读取这些键）
-if [ -x "$BASE/deploy/redis-cutover.sh" ]; then
-  echo "清理旧 coupon:* 键"
-  RELEASE_SHA="$SHA" bash "$BASE/deploy/redis-cutover.sh" --base "$BASE" --delete-old || {
-    echo "警告：未能删除旧 coupon:* 键，新版本已上线。请稍后手动执行: bash $BASE/deploy/redis-cutover.sh --delete-old"
-  }
-fi
 
 # 4. 清理：只删悬空镜像和较早的迁移备份
 docker image prune -f >/dev/null || true
@@ -159,9 +133,14 @@ if [ -d "$IN/nginx" ]; then
     # shellcheck disable=SC1091
     . "$BASE/nginx/install.env"
     host_config=${HOST_CONFIG:-}
+    domain_arg=()
+    if [ -n "${PUBLIC_DOMAIN:-}" ]; then
+      domain_arg=(--domain "$PUBLIC_DOMAIN")
+    fi
     if [ -n "$host_config" ] && [ -f "$host_config" ]; then
       cp -a "$host_config" "$host_config.bak"
       if python3 "$BASE/nginx/render_config.py" --mode https \
+        "${domain_arg[@]}" \
         --server-body "$BASE/nginx/server-body.inc" \
         --upstream-env "$BASE/nginx/upstream.env" \
         --out "$host_config" \

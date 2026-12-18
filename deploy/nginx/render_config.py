@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the sayohno.cn nginx site config.
+"""Render the nginx site config for PUBLIC_DOMAIN.
 
 The live server block is kept (proxy, cache, body size) and wrapped with
 HTTP redirects plus HTTPS. Pass --nginx-t from `nginx -T` to capture it.
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -17,8 +18,22 @@ from pathlib import Path
 DEFAULT_PROXY_PASS = "http://app:9100"
 DEFAULT_ROOT = "/usr/share/nginx/html"
 DEFAULT_BODY_SIZE = "8m"
-DEFAULT_CERT_DIR = "/etc/letsencrypt/live/sayohno.cn"
+DEFAULT_DOMAIN = "example.com"
 HERE = Path(__file__).resolve().parent
+SECURITY_HEADER_NAMES = (
+    "X-Content-Type-Options",
+    "X-Frame-Options",
+    "Referrer-Policy",
+)
+
+
+def resolve_domain(domain: str | None = None) -> str:
+    candidate = (domain if domain is not None else os.environ.get("PUBLIC_DOMAIN", "")).strip()
+    return candidate or DEFAULT_DOMAIN
+
+
+def default_cert_dir(domain: str) -> str:
+    return f"/etc/letsencrypt/live/{domain}"
 
 
 def _brace_end(text: str, open_index: int) -> int:
@@ -94,12 +109,25 @@ def _strip_acme_locations(body: str) -> str:
     return "".join(pieces)
 
 
+def _strip_depth0_security_headers(body: str) -> str:
+    kept = []
+    for depth, line in _depth0_lines(body):
+        stripped = line.strip()
+        if depth == 0 and stripped.startswith("add_header ") and any(
+            header in stripped for header in SECURITY_HEADER_NAMES
+        ):
+            continue
+        kept.append(line)
+    return "".join(kept)
+
+
 def sanitize_server_body(body: str) -> str:
     body = _strip_acme_locations(body)
     body = _strip_depth0(
         body,
         ("listen", "server_name", "ssl_certificate", "ssl_certificate_key", "ssl_protocols", "ssl_session_cache", "ssl_session_timeout"),
     )
+    body = _strip_depth0_security_headers(body)
     return dedent(body)
 
 
@@ -213,13 +241,15 @@ def write_upstream(path: Path, site: dict) -> None:
     )
 
 
-def render(mode: str, site: dict, fullchain: str, key: str) -> str:
+def render(mode: str, site: dict, fullchain: str, key: str, domain: str | None = None) -> str:
     template_name = "sayohno.bootstrap.conf.template" if mode == "bootstrap" else "sayohno.https.conf.template"
     template = (HERE / template_name).read_text(encoding="utf-8")
+    public_domain = resolve_domain(domain)
     body = dedent(site["server_body"]).rstrip("\n")
     indented = "\n".join(("    " + line) if line.strip() else line for line in body.splitlines())
     rendered = (
         template.replace("__SERVER_BODY__", indented)
+        .replace("__PUBLIC_DOMAIN__", public_domain)
         .replace("__CERT_FULLCHAIN__", fullchain)
         .replace("__CERT_KEY__", key)
     )
@@ -281,9 +311,9 @@ def plan_override(compose: dict, config_file: str, base: Path) -> dict:
     name = Path(config_file).name
     if config_file in targets:
         source = targets[config_file]
-        host_config = source if Path(source).is_absolute() else str(base / source)
+        host_config = source if (Path(source).is_absolute() or source.startswith("/")) else (base / source).as_posix()
     else:
-        host_config = str(base / "nginx" / "conf.d" / name)
+        host_config = (base / "nginx" / "conf.d" / name).as_posix()
         mount_lines.append(f"      - ./nginx/conf.d/{name}:{config_file}:ro")
     if "/var/www/certbot" not in targets:
         mount_lines.append("      - ./certbot/www:/var/www/certbot:ro")
@@ -298,9 +328,10 @@ def plan_override(compose: dict, config_file: str, base: Path) -> dict:
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="render sayohno nginx config")
+    parser = argparse.ArgumentParser(description="render nginx site config")
     parser.add_argument("--mode", choices=("bootstrap", "https"))
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--domain", default=None, help="public domain (defaults to PUBLIC_DOMAIN env or example.com)")
     parser.add_argument("--plan-override", action="store_true")
     parser.add_argument("--compose-json", type=Path)
     parser.add_argument("--override-out", type=Path)
@@ -315,13 +346,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--proxy-pass", default=DEFAULT_PROXY_PASS)
     parser.add_argument("--root", default=DEFAULT_ROOT)
     parser.add_argument("--client-max-body-size", default=DEFAULT_BODY_SIZE)
-    parser.add_argument("--cert-fullchain", default=f"{DEFAULT_CERT_DIR}/fullchain.pem")
-    parser.add_argument("--cert-key", default=f"{DEFAULT_CERT_DIR}/privkey.pem")
+    parser.add_argument("--cert-fullchain", default=None)
+    parser.add_argument("--cert-key", default=None)
     return parser.parse_args(argv)
 
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
+    domain = resolve_domain(args.domain)
     if args.plan_override:
         if not args.compose_json or not args.base or not args.config_file or not args.install_env:
             raise ValueError("规划挂载需要 --compose-json --base --config-file --install-env")
@@ -333,7 +365,7 @@ def main(argv: list[str]) -> int:
                 args.override_out.unlink()
         args.install_env.parent.mkdir(parents=True, exist_ok=True)
         args.install_env.write_text(
-            f"HOST_CONFIG={plan['host_config']}\nCONTAINER_CONFIG={plan['container_config']}\n",
+            f"HOST_CONFIG={plan['host_config']}\nCONTAINER_CONFIG={plan['container_config']}\nPUBLIC_DOMAIN={domain}\n",
             encoding="utf-8",
         )
         return 0
@@ -355,7 +387,10 @@ def main(argv: list[str]) -> int:
         site = extract_site(args.nginx_t.read_text(encoding="utf-8"))
     else:
         site = fallback_site(proxy_pass, root, body_size)
-    text = render(args.mode, site, args.cert_fullchain, args.cert_key)
+    cert_dir = default_cert_dir(domain)
+    cert_fullchain = args.cert_fullchain or f"{cert_dir}/fullchain.pem"
+    cert_key = args.cert_key or f"{cert_dir}/privkey.pem"
+    text = render(args.mode, site, cert_fullchain, cert_key, domain)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(text, encoding="utf-8")
     if args.write_server_body:
