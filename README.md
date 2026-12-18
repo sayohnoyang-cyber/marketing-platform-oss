@@ -1,57 +1,67 @@
 # 序 · 营销工作台（Marketing Platform）
 
-一套面向高并发营销场景的模块化单体平台：把工作空间身份、优惠券全生命周期、渠道短链归因、活动工作台、流量预测与预热、异步秒杀，以及核销退款闭环放在同一个工程里。
+一套面向高并发营销场景的模块化单体平台：把工作空间身份、优惠券全生命周期、渠道短链归因、4 视图活动工作台、流量预测与预热、异步秒杀，以及核销退款闭环整合在同一工程中。
 
-A modular monolith for high-concurrency marketing: workspaces and auth, coupon lifecycle, attributed short links, a seven-step campaign console, traffic forecast and warmup, async seckill, and in-store redemption/refund. See the Chinese sections below for the full guide.
+A modular monolith for high-concurrency marketing: workspaces and auth, coupon lifecycle, attributed short links, a four-view campaign console, traffic forecast and warmup, async seckill, and in-store redemption/refund. See the Chinese sections below for the full guide.
 
 **License:** [Apache License 2.0](LICENSE). The `marketing-shortlink` module is adapted from [nageoffer/shortlink](https://github.com/nageoffer/shortlink) (Apache-2.0); see [NOTICE](NOTICE).
 
 ---
 
+## 核心技术亮点
+
+- **优惠券高并发防超发**：方案未分配库存（`offer_plan.inventory_qty`）与活动投放池（`offer_inventory.quantity`）严格隔离并满足数量守恒；Redis 库存、方案限领、投放限领与预扣票据键统一采用 `offer:plan:{planId}:*` Cluster Hash Tag，单次 Lua 脚本原子完成库存扣减与双重限领校验，杜绝超卖与 Redis Cluster `CROSSSLOT` 问题。
+- **Redis Lua + 异步票据 + Outbox 事件一致性**：
+  - 同步领券基于 `claim_ticket` 请求级租约与失败精准回补，结合落库事务内 `FOR UPDATE` 递增 `claim_seq` 与 `alloc_receive_count`，避免并发重试与乱序回补触发唯一键冲突。
+  - 异步秒杀经 Redis Lua 原子预扣后，在同事务落库 `claim_ticket(RESERVED)` 与 `outbox_event`，由后台消费者幂等发放用户券并由租约恢复任务兜底；支持进程内可靠投递与 RocketMQ + Inbox 去重双模式。
+- **短链投放归因与压测演练**：
+  - 活动直达落地页（`/a/{activityId}`）与推广短链解耦，按需生成活动主短链及 `?c=渠道码`，Redisson 布隆过滤器（`shortlink:bloom:uri`）配合启动自动恢复防穿透，302 跳转访问统计通过有界队列异步批量写入 Outbox。
+  - 工作台「高级保障」内置历史到场率校准、压测容量基线录入、基于 Redis Lua 滑动窗口的动态限流（单用户 + 活动总额 + 渠道配额）、6 项分级预热检查与 Outbox 消息积压/排空观测，支撑大促前压测演练与开场保障。
+
 ## 功能概览
 
-- **活动工作台**：收拢为 4 个核心视图（活动配置 → 推广入口 → 实时与复盘 → 高级保障），同时兼容旧版 7 步路由重定向；支持草稿续存与幂等提交。
-- **双层库存与秒杀**：方案库存与活动投放池隔离；同步领券带请求级租约与失败回补；异步秒杀走 Redis Lua 预扣与后台落库。
-- **直达页与短链解耦**：活动直达页默认可用且可无短链发布；需要短信/海报推广或分渠道归因时再按需生成主短链与 `?c=渠道码`，活动主短链禁止通过普通短链接口误改或回收；302 统计异步批量写入。
-- **预测、限流与预热**：收拢于工作台「高级保障」，按预约和历史到场率估算峰值，可下发 Redis 限流，并做分级预热检查。
-- **券库、券包与核销**：券库支持创建、追加库存、编辑与停发；用户端「我的券」聚焦出示核销码；商家核销台支持查券、试算优惠、一步直接核销与退款。
+- **4 视图活动工作台**：收拢为「活动配置（`setup`）→ 推广入口（`promote`）→ 实时与复盘（`analytics`）→ 高级保障（`guard`）」4 个核心视图，同时保留历史 7 步路由自动重定向；支持草稿续存、服务端发布前阻断检查与幂等提交。
+- **券库、券包与核销退款闭环**：券库支持方案创建、追加发行量、编辑与停发；用户端「我的券」聚焦出示核销码与订单退款记录；商家核销台支持查券、优惠试算、一步核销与整单退款（采集订单金额与退款金额）。
+- **个人工作空间与权限隔离**：新账号默认建立个人工作空间，服务端会话（`identity:session:{token}`）结合 `iam_user.session_version` 校验身份与权限，隔离商家工作台与普通领券用户路由。
 
 ## 架构
 
-Maven 多模块 Java 17 / Spring Boot 3 单体，前端是独立的 Vue 3 控制台。
+Maven 多模块 Java 17 / Spring Boot 3 单体，前端为独立的 Vue 3 控制台。
 
 | 模块 | 职责 |
 | --- | --- |
-| `marketing-app` | 启动入口、配置与数据库迁移脚本 |
-| `marketing-common` | 公共结果模型、鉴权上下文、Outbox 等 |
-| `marketing-identity` | 注册登录、工作空间与会话 |
-| `marketing-coupon` | 优惠方案、库存、领券、核销 |
-| `marketing-campaign` | 活动工作台、预测、限流、预热与归因 |
-| `marketing-shortlink` | 短链生成、跳转与访问统计（源自 nageoffer/shortlink） |
-| `console-vue` | 管理端与活动落地页 |
+| `marketing-app` | 启动入口、全局配置与 Flyway 数据库迁移脚本（`V001`–`V019`） |
+| `marketing-common` | 公共结果模型、鉴权上下文、Redis 键策略与 Outbox/Inbox 基础设施 |
+| `marketing-identity` | 注册登录、工作空间、多端会话与密码安全 |
+| `marketing-coupon` | 优惠方案（`offer_plan`）、投放池（`offer_inventory`）、领券票据（`claim_ticket`）与核销退款 |
+| `marketing-campaign` | 活动工作台、渠道归因、到场率校准、预测限流、预热与消息观测 |
+| `marketing-shortlink` | 短链生成、布隆防穿透、302 跳转与异步访问统计（源自 nageoffer/shortlink） |
+| `console-vue` | 商家 4 视图管理台、核销台与公开活动落地页 |
 
-默认配套 MySQL 8 与 Redis 7。RocketMQ 默认关闭，可用进程内 Outbox；需要外部 Broker 时设置 `marketing.mq.enabled=true`。
+默认配套 MySQL 8 与 Redis 7。RocketMQ 默认关闭（`marketing.mq.enabled=false`），使用进程内可靠 Outbox 投递；需要外部 Broker 时开启 `marketing.mq.enabled=true`。
 
-## 快速开始
+## 快速开始（一键启动）
 
-需要 JDK 17+、Maven（可用仓库里的 `./mvnw`）、Node.js 18+、Docker。
+前置环境：JDK 17+、Maven（可直接用仓库自带 `./mvnw`）、Node.js 20+（或 18+）、Docker。
 
-### 1. 准备配置
+### 1. 准备本地环境变量
 
 ```bash
 cp .env.example .env
-# 把 MYSQL_PASSWORD 改成你自己的密码，不要使用示例值
+# 将 MYSQL_PASSWORD 修改为你自己的强密码，不要使用示例值
 ```
 
-可选：复制 `marketing-app/src/main/resources/application-local.yaml.example` 为 `application-local.yaml`（已在 .gitignore 中），用环境变量或该文件覆盖本机端口。
+可选：复制 `marketing-app/src/main/resources/application-local.yaml.example` 为 `application-local.yaml`（已加入 `.gitignore`），用于本地个性化覆盖。
 
-### 2. 启动依赖并初始化数据库
+### 2. 一键拉起基础设施容器
 
 ```bash
 docker compose up -d
 ```
 
-### 3. 启动后端
+> `docker-compose.yml` 仅负责启动本地 MySQL 8、Redis 7 与 RocketMQ（NameSrv + Broker）容器，**不挂载初始化 SQL**；数据库表结构与索引由后端 Flyway 自动迁移。
+
+### 3. 启动后端服务（自动执行 Flyway 迁移）
 
 ```bash
 set -a && . ./.env && set +a
@@ -59,10 +69,9 @@ set -a && . ./.env && set +a
 ```
 
 - 服务地址：`http://127.0.0.1:9100`
-- 业务探活：`GET http://127.0.0.1:9100/api/health`（检测 MySQL、Redis 与 Outbox 积压/死信状态，核心依赖异常时返回 HTTP 503）
-- Actuator 探针：`GET http://127.0.0.1:9100/actuator/health`（暴露 `health`、`info`、`metrics`，支持优雅停机 `server.shutdown=graceful`）
-- 数据库迁移：后端启动时由 Flyway 自动执行 `classpath:db` 下的增量脚本（默认开启 `FLYWAY_ENABLED=true`，空库由应用初始化。已有数据且缺少 Flyway 历史表时，先备份并核对实际迁移版本，再为首次启动显式设置 `FLYWAY_BASELINE_ON_MIGRATE=true` 和对应的 `FLYWAY_BASELINE_VERSION`）
-- RocketMQ：`docker-compose.yml` 已包含 `rocketmq-namesrv` 与 `rocketmq-broker`（默认开启 `autoCreateTopicEnable=true`）
+- 业务探活：`GET http://127.0.0.1:9100/api/health`（检测 MySQL、Redis 与 Outbox 积压/死信状态，核心依赖异常返回 HTTP 503）
+- Actuator 探针：`GET http://127.0.0.1:9100/actuator/health`（暴露 `health`、`info`、`metrics`，开启优雅停机 `server.shutdown=graceful`）
+- 数据库迁移：应用启动时由 Flyway 自动按序执行 `marketing-app/src/main/resources/db/V001*.sql` 至 `V019*.sql`（包含领域表重构、活动级库存隔离、会话版本控制及核心表二级索引）。默认 `FLYWAY_ENABLED=true`；若接入存量库且缺少 `flyway_schema_history`，请先备份并核对已执行版本后，首次启动显式配置 `FLYWAY_BASELINE_ON_MIGRATE=true` 与 `FLYWAY_BASELINE_VERSION`。
 
 ### 4. 启动前端控制台
 
@@ -72,56 +81,66 @@ npm install
 npm run dev
 ```
 
-打开 `http://127.0.0.1:5173`。开发时 `/api` 会代理到 `VITE_API_ORIGIN`（默认 `http://127.0.0.1:9100`）。用页面上的注册接口创建账号，不要使用任何预置默认密码。
+打开 `http://127.0.0.1:5173`。开发环境 `/api` 自动代理到 `VITE_API_ORIGIN`（默认 `http://127.0.0.1:9100`）。通过页面注册功能创建账号，不要使用任何预置默认密码。
 
 ## 配置说明
 
 | 变量 | 含义 |
 | --- | --- |
-| `MYSQL_URL` / `MYSQL_USER` / `MYSQL_PASSWORD` | 数据库连接，密码必填，没有默认值 |
-| `MYSQL_PORT` | compose 映射的 MySQL 端口，默认 3306 |
-| `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` | Redis 连接；无密码可留空 |
-| `FLYWAY_ENABLED` / `FLYWAY_BASELINE_VERSION` | Flyway 自动迁移开关与基线版本（默认启用迁移，存量库基线需显式开启） |
-| `SERVER_PORT` | 后端端口，默认 9100 |
-| `SHORTLINK_PUBLIC_BASE_URL` | 短链对外访问前缀 |
-| `VITE_PUBLIC_SHORTLINK_ORIGIN` | 前端展示短链时使用的对外地址 |
-| `VITE_API_ORIGIN` | 前端开发代理的后端地址 |
+| `MYSQL_URL` / `MYSQL_USER` / `MYSQL_PASSWORD` | 数据库连接信息，密码必填，无默认值 |
+| `MYSQL_PORT` | `docker-compose.yml` 映射的 MySQL 端口，默认 `3306` |
+| `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` | Redis 连接信息，无密码可留空 |
+| `FLYWAY_ENABLED` / `FLYWAY_BASELINE_ON_MIGRATE` / `FLYWAY_BASELINE_VERSION` | Flyway 自动迁移开关与存量库基线参数（默认开启自动迁移） |
+| `SERVER_PORT` | 后端监听端口，默认 `9100` |
+| `SHORTLINK_PUBLIC_BASE_URL` | 后端拼接短链对外访问前缀 |
+| `VITE_PUBLIC_SHORTLINK_ORIGIN` | 前端展示短链时使用的对外源地址（留空则跟随当前访问来源） |
+| `VITE_API_ORIGIN` | 前端开发代理指向的后端地址 |
 
-生产部署可参考 `deploy/` 与 `.github/workflows/deploy.yml`。这两个是通用示例：主机、密钥只应放在环境变量或 GitHub Secrets 里，不要写进仓库。示例工作流里的 SSH 用户是 `root`，如果可以，请改成独立的发布账号。
+## 生产部署与 HTTPS
 
-生产机的 Compose 文件是 `compose.yaml`（本仓库的 `docker-compose.yml` 只给本地依赖用）。`deploy.sh` 和 `enable-https.sh` 会在 `compose.yaml`、`compose.yml`、`docker-compose.yaml`、`docker-compose.yml` 里选实际文件。`docker-compose.yml` 如果只是指向 `compose.yaml` 的符号链接，脚本使用 `compose.yaml`，避免 Compose 把两份配置一起读进去。
+生产部署脚本位于 `deploy/`，CI/CD 工作流位于 `.github/workflows/deploy.yml`：
+- Pull Request 到 `main` 时自动运行后端单元测试、前端模型测试与构建、真实 MySQL + Redis 集成测试及 Nginx 配置渲染测试；仅 `push` 到 `main` 分支且通过全部验证后触发生产发布。
+- 主机地址、SSH 密钥和 `known_hosts` 均通过 GitHub Secrets（`DEPLOY_HOST`、`DEPLOY_SSH_KEY`、`DEPLOY_KNOWN_HOSTS`）注入，对外短链域名通过仓库变量 `PUBLIC_SHORTLINK_ORIGIN` 配置，仓库内不硬编码任何个人服务器 IP 或域名。
+- 生产机使用独立的 `compose.yaml`（仓库根目录 `docker-compose.yml` 仅用于本地依赖）。`deploy/remote-deploy.sh`（发布后同步至服务器 `/opt/marketing-platform/deploy.sh`）与 `deploy/nginx/enable-https.sh` 会自动识别实际 Compose 文件，并在部署时生成 `compose.deploy.yml` 关闭应用内 Flyway，由发布脚本完成迁移前备份与增量 SQL 升级。
 
-发布脚本生成 `compose.deploy.yml`，由脚本迁移生产数据库。手动重建应用时也需加载此文件。
-
-服务器 `.env` 的对外地址只有一项：`PUBLIC_ORIGIN=https://sayohno.cn`。`compose.yaml` 把它填进 `CONSOLE_BASE_URL`、`SHORTLINK_PUBLIC_BASE_URL` 和 `MARKETING_WEB_CORSALLOWEDORIGINS_0`。改完后重建应用：
+启用 HTTPS 示例（需先将目标域名 `@` 与 `www` 的 A 记录指向服务器并放行 80/443 端口）：
 
 ```bash
+PUBLIC_DOMAIN=example.com EXPECTED_PUBLIC_IP=<服务器公网IP> \
+  bash /opt/marketing-platform/nginx/enable-https.sh you@example.com
+```
+
+随后在服务器 `.env`（勿提交至仓库）中配置对外源地址，并重建应用容器：
+
+```bash
+# 服务器 .env 中设置：PUBLIC_ORIGIN=https://example.com
+# compose.yaml 会将其映射为 CONSOLE_BASE_URL、SHORTLINK_PUBLIC_BASE_URL 与 MARKETING_WEB_CORSALLOWEDORIGINS_0
 docker compose -f compose.yaml -f compose.deploy.yml -f docker-compose.https.yml up -d --no-deps app
 ```
 
-证书镜像是 `certbot/certbot:v2.11.0`。本机已经有这个镜像时，签发和续期用 `docker run --pull never`，不再访问 Docker Hub。本机没有、而且 Docker Hub 超时，脚本会改拉 `docker.m.daocloud.io/certbot/certbot:v2.11.0` 并打成同样的标签。也可以手动：
+证书签发与续期默认使用 `certbot/certbot:v2.11.0`；若本机已有该镜像则通过 `--pull never` 直接复用，无本地镜像且 Docker Hub 超时时自动回退至镜像源（可通过 `CERTBOT_IMAGE`、`CERTBOT_IMAGE_MIRROR` 覆盖）。
+
+## 测试与验证
 
 ```bash
-docker pull docker.m.daocloud.io/certbot/certbot:v2.11.0
-docker tag docker.m.daocloud.io/certbot/certbot:v2.11.0 certbot/certbot:v2.11.0
-```
-
-`CERTBOT_IMAGE` 和 `CERTBOT_IMAGE_MIRROR` 可以换成别的镜像名。
-
-## 测试
-
-```bash
-npm --prefix console-vue run test:models
+# 后端单元测试
 ./mvnw test
+
+# 前端模型与公开链接测试
+npm --prefix console-vue run test:models
+
+# Nginx HTTPS 配置渲染脚本测试
+python3 deploy/nginx/test_render.py
 ```
 
-需要连本机 Redis 的集成测试默认跳过。显式打开时：
+依赖真实 MySQL 与 Redis 的集成测试（`RealRedisMysqlIT`、`AllocationRedisMysqlIT`、`CampaignRedisOperationsIT`）默认跳过，显式开启方式：
 
 ```bash
-MARKETING_IT=true REDIS_PORT=6379 ./mvnw -pl marketing-app -am test -Dtest=CampaignRedisOperationsIT
+MARKETING_IT=true MYSQL_PASSWORD=<your-password> REDIS_PORT=6379 \
+  ./mvnw -pl marketing-app -am test -Dtest='*IT'
 ```
 
-## 文档
+## 文档索引
 
 - [架构设计与工程取舍](docs/design-differences.md)
 - [活动投放、主链与发布检查](docs/activity-distribution.md)
