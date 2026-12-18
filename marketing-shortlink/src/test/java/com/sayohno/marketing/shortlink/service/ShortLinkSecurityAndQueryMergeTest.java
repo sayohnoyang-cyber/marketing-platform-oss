@@ -25,7 +25,7 @@ class ShortLinkSecurityAndQueryMergeTest {
         MarketingProperties properties = new MarketingProperties();
         properties.getShortlink().setPublicBaseUrl("http://127.0.0.1:9100");
         LinkDirectoryService service = new LinkDirectoryService(
-                null, null, null, null, null, properties, null, null, null);
+                null, null, null, null, properties, null, null, null);
 
         // 允许合法公网地址与同源本地活动入口
         assertDoesNotThrow(() -> service.validateOrigin("https://example.com/promo?a=1#top"));

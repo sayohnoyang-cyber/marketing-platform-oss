@@ -120,10 +120,6 @@ public class OutboxPublisher {
     private record BatchOutcome(int fetched, int delivered) {
     }
 
-    public boolean replay(String eventId) {
-        return mapper.reopen(eventId, LocalDateTime.now()) == 1;
-    }
-
     public void markDead(String eventId, String error) {
         String message = error == null ? "死信" : error;
         if (message.length() > 500) {

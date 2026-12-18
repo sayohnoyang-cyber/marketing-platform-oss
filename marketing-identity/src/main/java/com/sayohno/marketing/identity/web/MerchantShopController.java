@@ -10,9 +10,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -27,10 +25,7 @@ public class MerchantShopController {
     }
 
     @GetMapping
-    public Result<List<ShopView>> list(@RequestParam(value = "merchantId", required = false) Long ignoredMerchantId,
-                                       @RequestHeader(value = "merchantId", required = false) String ignoredHeader,
-                                       @RequestHeader(value = "gid", required = false) String ignoredGid,
-                                       @RequestHeader(value = "storeCode", required = false) String ignoredShop) {
+    public Result<List<ShopView>> list() {
         return Results.success(authService.listShops());
     }
 

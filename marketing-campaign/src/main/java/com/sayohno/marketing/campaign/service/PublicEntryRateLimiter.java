@@ -2,6 +2,7 @@ package com.sayohno.marketing.campaign.service;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.sayohno.marketing.campaign.redis.CampaignRedisKeys;
 import com.sayohno.marketing.common.exception.BizException;
 import com.sayohno.marketing.common.result.ErrorCode;
 import org.springframework.beans.factory.ObjectProvider;
@@ -52,7 +53,7 @@ public class PublicEntryRateLimiter {
         if (redis != null) {
             try {
                 long minuteSlot = System.currentTimeMillis() / 60_000L;
-                String redisKey = "campaign:public-entry:rl:" + key + ":" + minuteSlot;
+                String redisKey = CampaignRedisKeys.publicEntryRateLimit(key, minuteSlot);
                 Long value = redis.opsForValue().increment(redisKey);
                 if (value != null) {
                     if (value == 1L) {

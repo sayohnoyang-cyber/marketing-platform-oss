@@ -80,14 +80,7 @@ public class MemoryOfferStockGateway implements OfferStockGateway {
     @Override
     public synchronized StockDecision tryAcquireAllocation(long inventoryId, long templateId, long userId, int allocationLimit,
                                                            int templateLimit, int dbRemaining, long ttlSeconds, long claimRequestId) {
-        return tryAcquireAllocationByKey(inventoryId, templateId, userId, allocationLimit, templateLimit, dbRemaining,
-                ttlSeconds, Long.toString(claimRequestId));
-    }
-
-    @Override
-    public synchronized StockDecision tryAcquireAllocationByKey(long inventoryId, long templateId, long userId, int allocationLimit,
-                                                                int templateLimit, int dbRemaining, long ttlSeconds, String claimKey) {
-        String key = inventoryId + ":" + claimKey;
+        String key = holdKey(inventoryId, claimRequestId);
         HoldMark held = allocationHolds.get(key);
         if (held != null) {
             return new StockDecision(StockDecision.RESERVED, held.templateCount(), held.allocCount());
@@ -115,12 +108,7 @@ public class MemoryOfferStockGateway implements OfferStockGateway {
 
     @Override
     public synchronized int compensateAllocation(long inventoryId, long templateId, long userId, int templateCount, int allocCount, long claimRequestId) {
-        return compensateAllocationByKey(inventoryId, templateId, userId, templateCount, allocCount, Long.toString(claimRequestId));
-    }
-
-    @Override
-    public synchronized int compensateAllocationByKey(long inventoryId, long templateId, long userId, int templateCount, int allocCount, String claimKey) {
-        String key = inventoryId + ":" + claimKey;
+        String key = holdKey(inventoryId, claimRequestId);
         HoldMark held = allocationHolds.get(key);
         if (held == null || held.templateCount() != templateCount || held.allocCount() != allocCount) {
             return 0;
@@ -151,12 +139,7 @@ public class MemoryOfferStockGateway implements OfferStockGateway {
 
     @Override
     public synchronized void releaseAllocationHold(long templateId, long inventoryId, long claimRequestId) {
-        releaseAllocationHoldByKey(templateId, inventoryId, Long.toString(claimRequestId));
-    }
-
-    @Override
-    public synchronized void releaseAllocationHoldByKey(long templateId, long inventoryId, String claimKey) {
-        allocationHolds.remove(inventoryId + ":" + claimKey);
+        allocationHolds.remove(holdKey(inventoryId, claimRequestId));
     }
 
     @Override
@@ -182,11 +165,6 @@ public class MemoryOfferStockGateway implements OfferStockGateway {
     @Override
     public synchronized void deleteAllocation(long templateId, long inventoryId) {
         allocations.remove(inventoryId);
-    }
-
-    @Override
-    public synchronized boolean hasAllocationStock(long templateId, long inventoryId) {
-        return allocations.containsKey(inventoryId);
     }
 
     @Override

@@ -1,7 +1,6 @@
 package com.sayohno.marketing.common.outbox;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
-import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -89,13 +88,6 @@ public interface OutboxEventMapper extends BaseMapper<OutboxEvent> {
 
     @Update("""
             UPDATE infra_outbox_event
-            SET status = 0, retry_count = 0, next_retry_at = #{now}, last_error = NULL, update_time = #{now}
-            WHERE event_id = #{eventId} AND status IN (2, 3)
-            """)
-    int reopen(@Param("eventId") String eventId, @Param("now") LocalDateTime now);
-
-    @Update("""
-            UPDATE infra_outbox_event
             SET status = 3, last_error = #{error}, update_time = #{now}
             WHERE event_id = #{eventId} AND status <> 3
             """)
@@ -108,12 +100,6 @@ public interface OutboxEventMapper extends BaseMapper<OutboxEvent> {
             LIMIT #{limit}
             """)
     List<Long> findExpiredSentIds(@Param("cutoff") LocalDateTime cutoff, @Param("limit") int limit);
-
-    @Delete("""
-            DELETE FROM infra_outbox_event
-            WHERE status = 2 AND update_time < #{cutoff}
-            """)
-    int deleteExpiredSent(@Param("cutoff") LocalDateTime cutoff);
 
     @Select("""
             SELECT COUNT(*) FROM infra_outbox_event

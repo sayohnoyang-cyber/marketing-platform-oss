@@ -27,9 +27,8 @@
         <spring-boot.version>3.3.10</spring-boot.version>
         <mybatis-plus.version>3.5.7</mybatis-plus.version>
         <easyexcel.version>4.0.1</easyexcel.version>
-        <rocketmq.version>2.3.0</rocketmq.version>
+        <rocketmq-client.version>5.2.0</rocketmq-client.version>
         <redisson.version>3.27.2</redisson.version>
-        <lombok.version>1.18.30</lombok.version>
         <testcontainers.version>1.19.8</testcontainers.version>
         <surefire.version>3.2.5</surefire.version>
     </properties>
@@ -85,8 +84,8 @@
             </dependency>
             <dependency>
                 <groupId>org.apache.rocketmq</groupId>
-                <artifactId>rocketmq-spring-boot-starter</artifactId>
-                <version>${rocketmq.version}</version>
+                <artifactId>rocketmq-client</artifactId>
+                <version>${rocketmq-client.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.redisson</groupId>
@@ -124,7 +123,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.11.0</version>
+                <version>3.13.0</version>
                 <configuration>
                     <release>${maven.compiler.release}</release>
                     <encoding>UTF-8</encoding>
@@ -133,7 +132,6 @@
                         <path>
                             <groupId>org.projectlombok</groupId>
                             <artifactId>lombok</artifactId>
-                            <version>${lombok.version}</version>
                         </path>
                     </annotationProcessorPaths>
                 </configuration>

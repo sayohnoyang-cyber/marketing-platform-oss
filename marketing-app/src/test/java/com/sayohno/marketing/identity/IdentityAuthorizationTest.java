@@ -114,19 +114,19 @@ class IdentityAuthorizationTest {
             UserContext.clear();
         }
         assertEquals(originalVersion, userMapper.sessionVersion(userId));
-        mockMvc.perform(get("/api/user/profile").header("Token", otherDevice.token())).andExpect(status().isOk());
+        mockMvc.perform(get("/api/identity/me").header("Token", otherDevice.token())).andExpect(status().isOk());
         mockMvc.perform(post("/api/identity/password").header("Token", account.token())
                         .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(change)))
                 .andExpect(status().isOk());
         assertEquals(originalVersion + 1, userMapper.sessionVersion(userId));
         for (Login old : List.of(account, otherDevice)) {
             assertEquals(originalVersion, sessionStore.find(old.token()).orElseThrow().getSessionVersion());
-            mockMvc.perform(get("/api/user/profile").header("Token", old.token())).andExpect(status().isUnauthorized());
+            mockMvc.perform(get("/api/identity/me").header("Token", old.token())).andExpect(status().isUnauthorized());
         }
         var fresh = readLogin(mockMvc.perform(post("/api/identity/login").contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("username", username, "password", change.getNewPassword()))))
                 .andExpect(status().isOk()).andReturn());
-        mockMvc.perform(get("/api/user/profile").header("Token", fresh.token())).andExpect(status().isOk());
+        mockMvc.perform(get("/api/identity/me").header("Token", fresh.token())).andExpect(status().isOk());
     }
 
     @Test
@@ -174,7 +174,7 @@ class IdentityAuthorizationTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("A000001"));
 
-        mockMvc.perform(get("/api/user/profile")
+        mockMvc.perform(get("/api/identity/me")
                         .header("Authorization", "Bearer " + a.token())
                         .header("username", "m_b_" + suffix)
                         .header("userId", b.userId())
@@ -197,11 +197,11 @@ class IdentityAuthorizationTest {
 
         stored.setStatus(0);
         userMapper.updateById(stored);
-        mockMvc.perform(get("/api/user/profile").header("Authorization", "Bearer " + a.token()))
+        mockMvc.perform(get("/api/identity/me").header("Authorization", "Bearer " + a.token()))
                 .andExpect(status().isUnauthorized());
 
         sessionStore.delete(b.token());
-        mockMvc.perform(get("/api/user/profile").header("Authorization", "Bearer " + b.token()))
+        mockMvc.perform(get("/api/identity/me").header("Authorization", "Bearer " + b.token()))
                 .andExpect(status().isUnauthorized());
         assertNull(UserContext.get());
     }
@@ -231,7 +231,7 @@ class IdentityAuthorizationTest {
                 .andExpect(jsonPath("$.code").value("0"));
 
         // 改密提交后，此前持有的旧令牌应因会话版本递增而立即被吊销
-        mockMvc.perform(get("/api/user/profile")
+        mockMvc.perform(get("/api/identity/me")
                         .header("Authorization", "Bearer " + account.token()))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("A000001"));

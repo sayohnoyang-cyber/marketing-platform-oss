@@ -1,7 +1,6 @@
 package com.sayohno.marketing.coupon.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sayohno.marketing.common.config.MarketingProperties;
 import com.sayohno.marketing.common.exception.BizException;
@@ -262,14 +261,6 @@ public class VoucherClaimService {
 
     public boolean hasRedeemedMerchantVoucher(long userId, long merchantId) {
         return userMapper.countRedeemedByUserAndMerchant(userId, merchantId) > 0;
-    }
-
-    public Page<IssuedVoucher> myCoupons(long userId, long page, long size) {
-        long safeSize = Math.min(Math.max(size, 1), 100);
-        return userMapper.selectPage(new Page<>(Math.max(page, 1), safeSize),
-                Wrappers.<IssuedVoucher>lambdaQuery()
-                        .eq(IssuedVoucher::getUserId, userId)
-                        .orderByDesc(IssuedVoucher::getId));
     }
 
     private IssuedVoucher finishOwned(OfferPlan template, long requestRowId, IssuerScope source, String token) {

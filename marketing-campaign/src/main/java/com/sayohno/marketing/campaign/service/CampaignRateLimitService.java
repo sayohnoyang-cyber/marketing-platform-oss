@@ -6,6 +6,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Expiry;
 import com.sayohno.marketing.campaign.dao.entity.CampaignOperation;
 import com.sayohno.marketing.campaign.dao.mapper.CampaignOperationMapper;
+import com.sayohno.marketing.campaign.redis.CampaignRedisKeys;
 import com.sayohno.marketing.campaign.web.dto.ApplyLimitRequest;
 import com.sayohno.marketing.common.config.MarketingProperties;
 import com.sayohno.marketing.common.exception.BizException;
@@ -30,7 +31,7 @@ import java.util.*;
  */
 @Service
 public class CampaignRateLimitService {
-    public static final String INVALIDATION_CHANNEL = "campaign:ratelimit:evict";
+    public static final String INVALIDATION_CHANNEL = CampaignRedisKeys.RATELIMIT_INVALIDATION_CHANNEL;
 
     private final CampaignOperationMapper mapper;
     private final CampaignOperationStore store;
@@ -194,7 +195,7 @@ public class CampaignRateLimitService {
         if (template == null) {
             return;
         }
-        String userKey = "campaign:rate:{" + activityId + "}:user:" + userId;
+        String userKey = CampaignRedisKeys.rateLimitUser(activityId, String.valueOf(userId));
         Long admitted;
         try {
             admitted = template.execute(userScript, List.of(userKey), String.valueOf(perUserQps));
@@ -231,10 +232,10 @@ public class CampaignRateLimitService {
             throw new BizException(ErrorCode.CONFLICT, "限流服务暂不可用");
         }
         String source = channelId == null ? "direct" : channelId.toString();
-        String prefix = "campaign:rate:{" + activityId + "}:" + (decision.fallback() ? "default" : decision.policyId());
+        String prefix = CampaignRedisKeys.rateLimitPrefix(activityId, decision.fallback() ? "default" : String.valueOf(decision.policyId()));
         int sourceQps = decision.fallback() ? decision.totalQps() : decision.sources().getOrDefault(source, 1);
         int perUserQps = (!checkPerUser || userId == null) ? 0 : Math.max(0, properties.getCapacity().getPerUserClaimQps());
-        String userKey = "campaign:rate:{" + activityId + "}:user:" + (userId == null ? "anon" : userId);
+        String userKey = CampaignRedisKeys.rateLimitUser(activityId, userId == null ? "anon" : String.valueOf(userId));
         Long admitted;
         try {
             admitted = template.execute(script, List.of(prefix + ":total", prefix + ":" + source, userKey),

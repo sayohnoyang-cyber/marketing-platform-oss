@@ -77,7 +77,7 @@ class CouponWalletFlowTest {
         String body = "{\"orderNo\":\"wallet-order\",\"refundAmount\":99}";
         for (String action : new String[]{"complete", "refund"}) {
             mvc.perform(post(path + "/" + action).header("Authorization", "Bearer " + token).contentType(MediaType.APPLICATION_JSON).content(body))
-                    .andExpect(status().isForbidden());
+                    .andExpect(status().isNotFound());
             mvc.perform(post("/api/merchant/vouchers/" + first.getId() + "/" + action)
                             .header("Authorization", "Bearer " + token).header("merchantId", merchant.path("merchantId").asText())
                             .contentType(MediaType.APPLICATION_JSON).content(body))

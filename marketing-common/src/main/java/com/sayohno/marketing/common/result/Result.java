@@ -11,8 +11,4 @@ public class Result<T> {
     private T data;
     private String requestId;
     private Map<String, String> fields;
-
-    public boolean success() {
-        return ErrorCode.SUCCESS.code().equals(code);
-    }
 }

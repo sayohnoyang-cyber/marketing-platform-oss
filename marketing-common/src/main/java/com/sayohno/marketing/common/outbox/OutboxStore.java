@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -23,7 +24,8 @@ public class OutboxStore {
         event.setPayload(payload == null ? "{}" : payload);
         event.setStatus(OutboxStatus.PENDING);
         event.setRetryCount(0);
-        event.setNextRetryAt(LocalDateTime.now());
+        // 截断至秒级向下取整，避免数据库 DATETIME 四舍五入进位导致刚写入事件在同秒内无法被立即投递。
+        event.setNextRetryAt(LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS));
         mapper.insert(event);
     }
 
@@ -35,6 +37,7 @@ public class OutboxStore {
             return 0;
         }
         LocalDateTime now = LocalDateTime.now();
+        LocalDateTime dueAt = now.truncatedTo(ChronoUnit.SECONDS);
         List<OutboxEvent> events = new ArrayList<>(items.size());
         for (OutboxBatchItem item : items) {
             OutboxEvent event = new OutboxEvent();
@@ -45,7 +48,7 @@ public class OutboxStore {
             event.setPayload(item.payload() == null ? "{}" : item.payload());
             event.setStatus(OutboxStatus.PENDING);
             event.setRetryCount(0);
-            event.setNextRetryAt(now);
+            event.setNextRetryAt(dueAt);
             event.setCreateTime(now);
             event.setUpdateTime(now);
             events.add(event);

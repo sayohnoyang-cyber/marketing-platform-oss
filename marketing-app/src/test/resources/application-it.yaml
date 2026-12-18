@@ -1,7 +1,4 @@
 spring:
-  autoconfigure:
-    exclude:
-      - org.apache.rocketmq.spring.autoconfigure.RocketMQAutoConfiguration
   sql:
     init:
       mode: never

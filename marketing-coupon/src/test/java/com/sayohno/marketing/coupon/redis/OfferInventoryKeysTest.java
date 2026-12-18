@@ -27,10 +27,10 @@ class OfferInventoryKeysTest {
 
         String inv = OfferInventoryKeys.inventory(18, 301);
         String invQuota = OfferInventoryKeys.inventoryQuota(18, 7, 301);
-        String invTicket = OfferInventoryKeys.inventoryTicketByKey(18, 301, "req-1");
+        String invTicket = OfferInventoryKeys.inventoryTicket(18, 301, 1001L);
         assertEquals("offer:plan:{18}:inventory:301", inv);
         assertEquals("offer:plan:{18}:inventory:301:quota:7", invQuota);
-        assertEquals("offer:plan:{18}:inventory:301:ticket:req-1", invTicket);
+        assertEquals("offer:plan:{18}:inventory:301:ticket:1001", invTicket);
 
         // 同一方案的多键 Lua 脚本（直领 3 键 / 投放 4 键）必须共享完全一致的 Redis Cluster Hash Tag {18}，避免 CROSSSLOT
         Set<String> directTags = List.of(planInv, planQuota, planTicket).stream()

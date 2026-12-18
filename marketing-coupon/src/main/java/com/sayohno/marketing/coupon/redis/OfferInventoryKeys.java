@@ -32,10 +32,6 @@ public final class OfferInventoryKeys {
     }
 
     public static String inventoryTicket(long planId, long inventoryId, long claimTicketId) {
-        return inventoryTicketByKey(planId, inventoryId, Long.toString(claimTicketId));
-    }
-
-    public static String inventoryTicketByKey(long planId, long inventoryId, String claimKey) {
-        return RedisKeyPolicy.require("offer:plan:{" + planId + "}:inventory:" + inventoryId + ":ticket:" + claimKey);
+        return RedisKeyPolicy.require("offer:plan:{" + planId + "}:inventory:" + inventoryId + ":ticket:" + claimTicketId);
     }
 }

@@ -115,19 +115,6 @@ public class OfferInventoryService {
         }
     }
 
-    /** Observe only; never initialize or replace the live stock hash. */
-    public java.util.Map<String, Object> inspectStock(long inventoryId) {
-        var allocation = requireOwned(inventoryId);
-        var cache = redis.getIfAvailable();
-        if (cache == null) return java.util.Map.of("status", "UNVERIFIED", "detail", "Redis未启用，无法核对库存缓存");
-        String raw = cache.opsForValue().get(com.sayohno.marketing.coupon.redis.OfferInventoryKeys.inventory(allocation.getPlanId(), inventoryId));
-        if (raw == null) return java.util.Map.of("status", "SKIPPED", "detail", "库存缓存尚未初始化，将由真实领取路径初始化；本次未写库存");
-        int remaining = allocation.getQuantity() - allocation.getClaimedCount();
-        int cached = Integer.parseInt(raw);
-        String status = cached == remaining ? "SUCCEEDED" : cached < remaining && cached >= 0 ? "UNVERIFIED" : "FAILED";
-        return java.util.Map.of("status", status, "detail", "数据库剩余=" + remaining + "，缓存剩余=" + cached + (cached < remaining ? "；可能存在在途预扣，需对账复核" : ""));
-    }
-
     @Transactional
     public OfferInventory allocate(long templateId, int quantity, int maxClaimsPerUser, String idempotencyKey) {
         return allocate(0L, templateId, quantity, maxClaimsPerUser, idempotencyKey);
@@ -298,10 +285,6 @@ public class OfferInventoryService {
         }
         templateService.requireOwned(allocation.getPlanId());
         return allocation;
-    }
-
-    public int unallocated(long templateId) {
-        return templateService.requireOwned(templateId).getInventoryQty();
     }
 
     public int allocatedQuantity(long templateId) {

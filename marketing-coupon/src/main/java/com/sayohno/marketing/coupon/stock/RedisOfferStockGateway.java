@@ -89,18 +89,11 @@ public class RedisOfferStockGateway implements OfferStockGateway {
     @Override
     public StockDecision tryAcquireAllocation(long inventoryId, long templateId, long userId, int allocationLimit,
                                               int templateLimit, int dbRemaining, long ttlSeconds, long claimRequestId) {
-        return tryAcquireAllocationByKey(inventoryId, templateId, userId, allocationLimit,
-                templateLimit, dbRemaining, ttlSeconds, Long.toString(claimRequestId));
-    }
-
-    @Override
-    public StockDecision tryAcquireAllocationByKey(long inventoryId, long templateId, long userId, int allocationLimit,
-                                                   int templateLimit, int dbRemaining, long ttlSeconds, String claimKey) {
         List<?> result = redis.execute(allocationAcquireScript, List.of(
                 OfferInventoryKeys.inventory(templateId, inventoryId),
                 OfferInventoryKeys.inventoryQuota(templateId, userId, inventoryId),
                 OfferInventoryKeys.planQuota(userId, templateId),
-                OfferInventoryKeys.inventoryTicketByKey(templateId, inventoryId, claimKey)),
+                OfferInventoryKeys.inventoryTicket(templateId, inventoryId, claimRequestId)),
                 Integer.toString(allocationLimit), Integer.toString(templateLimit),
                 Long.toString(ttlSeconds), Integer.toString(dbRemaining));
         if (result == null || result.size() < 3) {
@@ -111,16 +104,11 @@ public class RedisOfferStockGateway implements OfferStockGateway {
 
     @Override
     public int compensateAllocation(long inventoryId, long templateId, long userId, int templateCount, int allocCount, long claimRequestId) {
-        return compensateAllocationByKey(inventoryId, templateId, userId, templateCount, allocCount, Long.toString(claimRequestId));
-    }
-
-    @Override
-    public int compensateAllocationByKey(long inventoryId, long templateId, long userId, int templateCount, int allocCount, String claimKey) {
         Long result = redis.execute(allocationCompensateScript, List.of(
                 OfferInventoryKeys.inventory(templateId, inventoryId),
                 OfferInventoryKeys.inventoryQuota(templateId, userId, inventoryId),
                 OfferInventoryKeys.planQuota(userId, templateId),
-                OfferInventoryKeys.inventoryTicketByKey(templateId, inventoryId, claimKey)),
+                OfferInventoryKeys.inventoryTicket(templateId, inventoryId, claimRequestId)),
                 Integer.toString(templateCount), Integer.toString(allocCount));
         if (result == null) {
             throw new BizException(ErrorCode.SYSTEM, "投放补偿脚本没有返回结果");
@@ -136,12 +124,7 @@ public class RedisOfferStockGateway implements OfferStockGateway {
 
     @Override
     public void releaseAllocationHold(long templateId, long inventoryId, long claimRequestId) {
-        releaseAllocationHoldByKey(templateId, inventoryId, Long.toString(claimRequestId));
-    }
-
-    @Override
-    public void releaseAllocationHoldByKey(long templateId, long inventoryId, String claimKey) {
-        redis.delete(OfferInventoryKeys.inventoryTicketByKey(templateId, inventoryId, claimKey));
+        redis.delete(OfferInventoryKeys.inventoryTicket(templateId, inventoryId, claimRequestId));
     }
 
     @Override
@@ -172,11 +155,6 @@ public class RedisOfferStockGateway implements OfferStockGateway {
     @Override
     public void deleteAllocation(long templateId, long inventoryId) {
         redis.delete(OfferInventoryKeys.inventory(templateId, inventoryId));
-    }
-
-    @Override
-    public boolean hasAllocationStock(long templateId, long inventoryId) {
-        return Boolean.TRUE.equals(redis.hasKey(OfferInventoryKeys.inventory(templateId, inventoryId)));
     }
 
     @Override

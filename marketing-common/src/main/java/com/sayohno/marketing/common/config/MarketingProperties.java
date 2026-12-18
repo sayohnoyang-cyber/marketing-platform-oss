@@ -100,7 +100,6 @@ public class MarketingProperties {
         private boolean grantBatchScanEnabled = true;
         private Duration grantBatchLease = Duration.ofMinutes(2);
         private Duration grantBatchRowDelay = Duration.ZERO;
-        private String grantBatchDir = "";
         private Duration claimRecoverAfter = Duration.ofSeconds(15);
     }
 }

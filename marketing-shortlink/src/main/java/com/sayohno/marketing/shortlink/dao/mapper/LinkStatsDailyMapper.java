@@ -11,13 +11,6 @@ import java.time.LocalDateTime;
 
 @Mapper
 public interface LinkStatsDailyMapper extends BaseMapper<LinkStatsDaily> {
-    @Update("""
-            UPDATE link_stats_daily
-            SET pv = pv + 1, uv = uv + #{uvDelta}, update_time = #{now}
-            WHERE id = #{id}
-            """)
-    int add(@Param("id") long id, @Param("uvDelta") int uvDelta, @Param("now") LocalDateTime now);
-
     /**
      * 直接按业务唯一键 (link_id, stat_date) 原子累加，省去热路径上的前置 SELECT，缩短行锁持有时间。
      */

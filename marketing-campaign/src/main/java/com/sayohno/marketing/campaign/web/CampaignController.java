@@ -143,11 +143,6 @@ public class CampaignController {
         return Results.success(campaignService.pause(id));
     }
 
-    @PostMapping("/{id}/cancel")
-    public Result<?> cancel(@PathVariable long id) {
-        return Results.success(campaignService.cancel(id));
-    }
-
     @PostMapping("/{id}/postpone")
     public Result<?> postpone(@PathVariable long id, @Valid @RequestBody ActivityRequest request) {
         return Results.success(campaignService.postpone(id, request.getWarmupStartTime(),

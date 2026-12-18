@@ -8,8 +8,6 @@ import com.sayohno.marketing.coupon.enums.IssuerScope;
 import com.sayohno.marketing.coupon.service.VoucherClaimService;
 import com.sayohno.marketing.coupon.service.VoucherRedemptionService;
 import com.sayohno.marketing.coupon.service.VoucherWalletService;
-import com.sayohno.marketing.common.exception.BizException;
-import com.sayohno.marketing.common.result.ErrorCode;
 import com.sayohno.marketing.coupon.web.dto.ClaimVoucherRequest;
 import com.sayohno.marketing.coupon.web.dto.OrderVoucherRequest;
 import com.sayohno.marketing.coupon.web.dto.QuoteVoucherRequest;
@@ -68,22 +66,6 @@ public class VoucherWalletController {
     public Result<?> lock(@PathVariable long id, @Valid @RequestBody OrderVoucherRequest request) {
         return Results.success(settlementService.lock(UserContext.require().getUserId(), id,
                 request.getOrderNo(), request.getOrderAmount(), request.getGoodsNumber()));
-    }
-
-    @PostMapping("/{id}/complete")
-    public Result<?> pay(@PathVariable long id, @Valid @RequestBody OrderVoucherRequest request) {
-        throw managementOnly();
-    }
-
-    @PostMapping("/{id}/refund")
-    public Result<?> refund(@PathVariable long id, @Valid @RequestBody OrderVoucherRequest request) {
-        throw managementOnly();
-    }
-
-    // 旧用户端接口显式拒绝，避免仅移除前端按钮后仍可自行核销、退款。
-    private BizException managementOnly() {
-        return new BizException(
-                ErrorCode.FORBIDDEN, "请通过工作空间管理入口核销或记录退款");
     }
 
     @PostMapping("/{id}/void")

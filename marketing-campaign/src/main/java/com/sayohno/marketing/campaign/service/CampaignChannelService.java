@@ -8,6 +8,7 @@ import com.sayohno.marketing.campaign.web.dto.MainLinkView;
 import com.sayohno.marketing.common.config.MarketingProperties;
 import com.sayohno.marketing.common.exception.BizException;
 import com.sayohno.marketing.common.result.ErrorCode;
+import com.sayohno.marketing.common.util.RandomCodes;
 import com.sayohno.marketing.shortlink.dao.entity.Link;
 import com.sayohno.marketing.shortlink.dao.entity.LinkGroup;
 import com.sayohno.marketing.shortlink.service.LinkDirectoryService;
@@ -17,15 +18,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * 活动主推广短链与渠道管理服务：负责渠道增改、主短链懒创建与启停同步。
  */
 @Service
 public class CampaignChannelService {
-    private static final char[] ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".toCharArray();
-
     private final CampaignService campaignService;
     private final CampaignChannelMapper channelMapper;
     private final LinkDirectoryService linkDirectoryService;
@@ -74,7 +72,7 @@ public class CampaignChannelService {
         CampaignChannel channel = new CampaignChannel();
         channel.setActivityId(activityId);
         channel.setMerchantId(activity.getMerchantId());
-        channel.setChannelCode(customCode == null ? randomCode(8) : customCode);
+        channel.setChannelCode(customCode == null ? RandomCodes.base62(8) : customCode);
         channel.setName(name.trim());
         channel.setIdempotencyKey(idempotencyKey.trim());
         channel.setStatus(1);
@@ -141,14 +139,5 @@ public class CampaignChannelService {
         activity.setMainLinkId(link.getId());
         activity.setMainEnabled(1);
         return link;
-    }
-
-    private static String randomCode(int size) {
-        StringBuilder builder = new StringBuilder();
-        ThreadLocalRandom random = ThreadLocalRandom.current();
-        for (int i = 0; i < size; i++) {
-            builder.append(ALPHABET[random.nextInt(ALPHABET.length)]);
-        }
-        return builder.toString();
     }
 }

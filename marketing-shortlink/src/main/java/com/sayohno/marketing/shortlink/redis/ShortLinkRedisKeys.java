@@ -12,8 +12,4 @@ public final class ShortLinkRedisKeys {
     public static String gotoCache(String fullShortUrl) {
         return RedisKeyPolicy.require("shortlink:goto:" + fullShortUrl);
     }
-
-    public static String gotoMiss(String fullShortUrl) {
-        return RedisKeyPolicy.require("shortlink:goto-miss:" + fullShortUrl);
-    }
 }

@@ -39,18 +39,7 @@ public class FailClosedOfferStockGateway implements OfferStockGateway {
     }
 
     @Override
-    public StockDecision tryAcquireAllocationByKey(long inventoryId, long templateId, long userId, int allocationLimit,
-                                                   int templateLimit, int dbRemaining, long ttlSeconds, String claimKey) {
-        throw new BizException(ErrorCode.SYSTEM, "Redis 未启用，不能扣减投放库存");
-    }
-
-    @Override
     public int compensateAllocation(long inventoryId, long templateId, long userId, int templateCount, int allocCount, long claimRequestId) {
-        throw new BizException(ErrorCode.SYSTEM, "Redis 未启用，不能回补投放库存");
-    }
-
-    @Override
-    public int compensateAllocationByKey(long inventoryId, long templateId, long userId, int templateCount, int allocCount, String claimKey) {
         throw new BizException(ErrorCode.SYSTEM, "Redis 未启用，不能回补投放库存");
     }
 
@@ -61,10 +50,6 @@ public class FailClosedOfferStockGateway implements OfferStockGateway {
 
     @Override
     public void releaseAllocationHold(long templateId, long inventoryId, long claimRequestId) {
-    }
-
-    @Override
-    public void releaseAllocationHoldByKey(long templateId, long inventoryId, String claimKey) {
     }
 
     @Override

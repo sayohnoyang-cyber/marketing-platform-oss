@@ -1,7 +1,7 @@
 package com.sayohno.marketing.campaign.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.sayohno.marketing.campaign.dao.entity.CampaignActivity;
+import com.sayohno.marketing.campaign.redis.CampaignRedisKeys;
 import com.sayohno.marketing.coupon.stock.OfferStockGateway;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -10,7 +10,6 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
@@ -120,16 +119,6 @@ public class CampaignPageCache {
         }
     }
 
-    /** 保留兼容旧调用 */
-    public Map<String, Object> view(CampaignActivity activity) {
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("activityId", activity.getId());
-        data.put("name", activity.getName());
-        data.put("startTime", activity.getStartTime().toString());
-        data.put("endTime", activity.getEndTime().toString());
-        return data;
-    }
-
     private PageSnapshot read(long activityId) {
         var cache = redis.getIfAvailable();
         if (cache != null) {
@@ -174,7 +163,7 @@ public class CampaignPageCache {
     }
 
     private String key(long activityId) {
-        return "campaign:page:" + activityId;
+        return CampaignRedisKeys.page(activityId);
     }
 
     private record LocalEntry(long loadedAtMs, PageSnapshot snapshot) {

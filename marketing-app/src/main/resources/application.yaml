@@ -13,9 +13,6 @@ spring:
         size: 6
   main:
     allow-bean-definition-overriding: false
-  autoconfigure:
-    exclude:
-      - org.apache.rocketmq.spring.autoconfigure.RocketMQAutoConfiguration
   flyway:
     enabled: ${FLYWAY_ENABLED:true}
     locations: classpath:db
@@ -82,7 +79,6 @@ marketing:
     grant-batch-scan-enabled: ${OFFER_GRANT_BATCH_SCAN_ENABLED:true}
     grant-batch-lease: ${OFFER_GRANT_BATCH_LEASE:2m}
     grant-batch-row-delay: ${OFFER_GRANT_BATCH_ROW_DELAY:0s}
-    grant-batch-dir: ${OFFER_GRANT_BATCH_DIR:}
 
 management:
   endpoints:

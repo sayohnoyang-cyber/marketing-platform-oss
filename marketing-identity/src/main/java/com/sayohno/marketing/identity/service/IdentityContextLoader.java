@@ -122,14 +122,6 @@ public class IdentityContextLoader {
     }
 
     /**
-     * 失效指定工作空间的本地缓存并广播。
-     */
-    public void evictMerchant(long merchantId) {
-        evictMerchantLocally(merchantId);
-        publishInvalidation("m:" + merchantId);
-    }
-
-    /**
      * 处理来自 Redis Pub/Sub 的集群缓存失效通知。
      */
     public void handleInvalidation(String message) {
@@ -141,21 +133,12 @@ public class IdentityContextLoader {
                 evictUserLocally(Long.parseLong(message.substring(2)));
             } catch (NumberFormatException ignored) {
             }
-        } else if (message.startsWith("m:")) {
-            try {
-                evictMerchantLocally(Long.parseLong(message.substring(2)));
-            } catch (NumberFormatException ignored) {
-            }
         }
     }
 
     private void evictUserLocally(long userId) {
         String prefix = userId + ":";
         cache.asMap().keySet().removeIf(key -> key.startsWith(prefix));
-    }
-
-    private void evictMerchantLocally(long merchantId) {
-        cache.asMap().entrySet().removeIf(entry -> Long.valueOf(merchantId).equals(entry.getValue().getMerchantId()));
     }
 
     private void publishInvalidation(String payload) {

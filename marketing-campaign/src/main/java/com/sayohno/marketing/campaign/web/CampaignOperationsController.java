@@ -30,7 +30,7 @@ public class CampaignOperationsController {
     @PostMapping("/capacity-baselines") public Result<?> createCapacity(@Valid @RequestBody CapacityRequest request) { return Results.success(capacity.create(request)); }
     @GetMapping("/activities/{id}/forecasts") public Result<?> forecasts(@PathVariable long id) { return Results.success(store.list(id, "FORECAST")); }
     @PostMapping("/activities/{id}/forecasts") public Result<?> forecast(@PathVariable long id, @Valid @RequestBody ForecastRequest request) { return Results.success(forecasts.save(id, request)); }
-    @PostMapping({"/activities/{id}/prepare-runs", "/activities/{id}/preparation-runs"}) public Result<?> prepare(@PathVariable long id, @Valid @RequestBody PreparationRequest request) { return Results.success(preparation.run(id, request.requestKey())); }
+    @PostMapping("/activities/{id}/prepare-runs") public Result<?> prepare(@PathVariable long id, @Valid @RequestBody PreparationRequest request) { return Results.success(preparation.run(id, request.requestKey())); }
     @GetMapping("/activities/{id}/prepare-runs") public Result<?> preparations(@PathVariable long id) { return Results.success(store.list(id, "PREPARE")); }
     @GetMapping("/activities/{id}/prepare-runs/{runId}") public Result<?> preparation(@PathVariable long id, @PathVariable long runId) { return Results.success(store.present(store.require(id, runId, "PREPARE"))); }
     @PutMapping("/activities/{id}/rate-limit-policy") public Result<?> apply(@PathVariable long id, @Valid @RequestBody ApplyLimitRequest request) { return Results.success(limits.apply(id, request)); }

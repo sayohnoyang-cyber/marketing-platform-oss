@@ -23,8 +23,6 @@ import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -295,12 +293,7 @@ public class GrantBatchService {
         if (task.getFileContent() != null && task.getFileContent().length > 0) {
             return task.getFileContent();
         }
-        // 兼容历史未迁移到数据库载荷的记录与本地文件路径测试构造
-        try {
-            return Files.readAllBytes(Path.of(task.getFilePath()));
-        } catch (Exception exception) {
-            return null;
-        }
+        return null;
     }
 
     private boolean owns(long taskId, String token) {

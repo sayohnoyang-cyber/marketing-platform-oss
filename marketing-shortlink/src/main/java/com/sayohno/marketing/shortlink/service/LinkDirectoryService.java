@@ -5,13 +5,12 @@ import com.sayohno.marketing.common.config.MarketingProperties;
 import com.sayohno.marketing.common.exception.BizException;
 import com.sayohno.marketing.common.hash.RequestHashes;
 import com.sayohno.marketing.common.result.ErrorCode;
+import com.sayohno.marketing.common.util.RandomCodes;
 import com.sayohno.marketing.identity.service.MerchantAccessService;
 import com.sayohno.marketing.shortlink.dao.entity.Link;
 import com.sayohno.marketing.shortlink.dao.entity.LinkCreateRequest;
-import com.sayohno.marketing.shortlink.dao.entity.LinkGoto;
 import com.sayohno.marketing.shortlink.dao.entity.LinkGroup;
 import com.sayohno.marketing.shortlink.dao.mapper.LinkCreateRequestMapper;
-import com.sayohno.marketing.shortlink.dao.mapper.LinkGotoMapper;
 import com.sayohno.marketing.shortlink.dao.mapper.LinkGroupMapper;
 import com.sayohno.marketing.shortlink.dao.mapper.LinkMapper;
 import com.sayohno.marketing.shortlink.redis.ShortLinkRedisKeys;
@@ -32,14 +31,11 @@ import java.net.URISyntaxException;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.ThreadLocalRandom;
 
 @Service
 public class LinkDirectoryService {
-    private static final char[] ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".toCharArray();
     private final LinkGroupMapper groupMapper;
     private final LinkMapper linkMapper;
-    private final LinkGotoMapper gotoMapper;
     private final LinkCreateRequestMapper createRequestMapper;
     private final MerchantAccessService merchantAccessService;
     private final MarketingProperties properties;
@@ -49,7 +45,6 @@ public class LinkDirectoryService {
 
     public LinkDirectoryService(LinkGroupMapper groupMapper,
                                 LinkMapper linkMapper,
-                                LinkGotoMapper gotoMapper,
                                 LinkCreateRequestMapper createRequestMapper,
                                 MerchantAccessService merchantAccessService,
                                 MarketingProperties properties,
@@ -58,7 +53,6 @@ public class LinkDirectoryService {
                                 ObjectProvider<com.sayohno.marketing.common.campaign.ActivityLinkGuard> activityGuards) {
         this.groupMapper = groupMapper;
         this.linkMapper = linkMapper;
-        this.gotoMapper = gotoMapper;
         this.createRequestMapper = createRequestMapper;
         this.merchantAccessService = merchantAccessService;
         this.properties = properties;
@@ -74,7 +68,7 @@ public class LinkDirectoryService {
             throw new BizException(ErrorCode.VALIDATION, "分组名称不合法");
         }
         LinkGroup group = new LinkGroup();
-        group.setGid(newCode("G", 8));
+        group.setGid(RandomCodes.base62("G", 8));
         group.setMerchantId(merchant.getMerchantId());
         group.setName(name.trim());
         group.setSortOrder(0);
@@ -208,7 +202,6 @@ public class LinkDirectoryService {
         link.setDelTime(System.currentTimeMillis());
         link.setDelFlag(1);
         linkMapper.updateById(link);
-        gotoMapper.delete(Wrappers.<LinkGoto>lambdaQuery().eq(LinkGoto::getFullShortUrl, link.getFullShortUrl()));
         evict(link.getFullShortUrl());
     }
 
@@ -226,7 +219,6 @@ public class LinkDirectoryService {
         } catch (DataIntegrityViolationException exception) {
             throw new BizException(ErrorCode.CONFLICT, "该短链地址已被重新占用");
         }
-        saveGoto(link);
         rememberBloom(link.getFullShortUrl());
         evict(link.getFullShortUrl());
         return link;
@@ -251,7 +243,7 @@ public class LinkDirectoryService {
     private Link insertLink(LinkGroup group, String originUrl, LocalDateTime validDate, String base, String name, String customCode, Long activityId) {
         DataIntegrityViolationException last = null;
         for (int attempt = 0; attempt < 5; attempt++) {
-            String code = customCode == null ? newCode("", 6) : customCode;
+            String code = customCode == null ? RandomCodes.base62(6) : customCode;
             Link link = new Link();
             link.setMerchantId(group.getMerchantId());
             link.setActivityId(activityId);
@@ -267,7 +259,6 @@ public class LinkDirectoryService {
             link.setDelFlag(0);
             try {
                 linkMapper.insert(link);
-                saveGoto(link);
                 rememberBloom(link.getFullShortUrl());
                 evict(link.getFullShortUrl());
                 return link;
@@ -277,14 +268,6 @@ public class LinkDirectoryService {
             }
         }
         throw new BizException(ErrorCode.CONFLICT, last == null ? "短链生成冲突" : "短链生成冲突");
-    }
-
-    private void saveGoto(Link link) {
-        gotoMapper.delete(Wrappers.<LinkGoto>lambdaQuery().eq(LinkGoto::getFullShortUrl, link.getFullShortUrl()));
-        LinkGoto row = new LinkGoto();
-        row.setFullShortUrl(link.getFullShortUrl());
-        row.setGid(link.getGid());
-        gotoMapper.insert(row);
     }
 
     public Link findExisting(long linkId) {
@@ -319,18 +302,6 @@ public class LinkDirectoryService {
                 .eq(Link::getDomain, domain)
                 .eq(Link::getShortUri, shortUri)
                 .eq(Link::getDelTime, 0L));
-    }
-
-    public Link findActiveByShortUri(String shortUri) {
-        if (shortUri == null || !shortUri.matches("[0-9A-Za-z]{2,12}")) {
-            return null;
-        }
-        String domain = PublicLinkAddress.host(properties.getShortlink().getPublicBaseUrl());
-        return linkMapper.selectOne(Wrappers.<Link>lambdaQuery()
-                .eq(Link::getDomain, domain)
-                .eq(Link::getShortUri, shortUri)
-                .eq(Link::getDelTime, 0L)
-                .eq(Link::getEnableStatus, 0));
     }
 
     public LinkGroup requireGroup(String gid) {
@@ -478,8 +449,7 @@ public class LinkDirectoryService {
         if (template == null) {
             return;
         }
-        Runnable invalidate = () -> template.delete(List.of(
-                ShortLinkRedisKeys.gotoCache(fullShortUrl), ShortLinkRedisKeys.gotoMiss(fullShortUrl)));
+        Runnable invalidate = () -> template.delete(ShortLinkRedisKeys.gotoCache(fullShortUrl));
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
@@ -490,14 +460,5 @@ public class LinkDirectoryService {
         } else {
             invalidate.run();
         }
-    }
-
-    private static String newCode(String prefix, int size) {
-        StringBuilder builder = new StringBuilder(prefix);
-        ThreadLocalRandom random = ThreadLocalRandom.current();
-        for (int i = 0; i < size; i++) {
-            builder.append(ALPHABET[random.nextInt(ALPHABET.length)]);
-        }
-        return builder.toString();
     }
 }
