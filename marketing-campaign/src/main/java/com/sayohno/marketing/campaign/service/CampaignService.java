@@ -10,6 +10,7 @@ import com.sayohno.marketing.campaign.dao.mapper.CampaignActivityMapper;
 import com.sayohno.marketing.campaign.dao.mapper.CampaignOfferMapper;
 import com.sayohno.marketing.campaign.dao.mapper.CampaignReservationMapper;
 import com.sayohno.marketing.common.campaign.DirectClaimGuard;
+import com.sayohno.marketing.common.coupon.VoucherLifecycleHook;
 import com.sayohno.marketing.common.exception.BizException;
 import com.sayohno.marketing.common.result.ErrorCode;
 import com.sayohno.marketing.coupon.dao.entity.OfferInventory;
@@ -37,7 +38,7 @@ import java.util.List;
 import java.util.Map;
 
 @Service
-public class CampaignService implements DirectClaimGuard, com.sayohno.marketing.common.campaign.ActivityLinkGuard {
+public class CampaignService implements DirectClaimGuard, com.sayohno.marketing.common.campaign.ActivityLinkGuard, VoucherLifecycleHook {
     @Override public void assertLinkable(long activityId) { requireOwned(activityId); }
 
     /** 拦截普通短链接口对活动主短链的直接修改或回收，保证活动主链开关与缓存一致性。 */
@@ -394,6 +395,7 @@ public class CampaignService implements DirectClaimGuard, com.sayohno.marketing.
                 .eq(CampaignActivity::getId, activityId)
                 .eq(CampaignActivity::getMerchantId, merchantAccessService.requireMerchant().getMerchantId())
                 .set(CampaignActivity::getBudgetAmount, budget));
+        pageCache.evict(activityId);
     }
 
     public Map<String, Object> present(CampaignActivity activity) {
@@ -596,6 +598,17 @@ public class CampaignService implements DirectClaimGuard, com.sayohno.marketing.
     public void onTemplateChanged(long templateId) {
         List<CampaignOffer> links = couponMapper.selectList(Wrappers.<CampaignOffer>lambdaQuery()
                 .eq(CampaignOffer::getPlanId, templateId));
+        for (CampaignOffer link : links) {
+            if (link.getActivityId() != null) {
+                pageCache.evict(link.getActivityId());
+            }
+        }
+    }
+
+    @Override
+    public void onInventoryChanged(long inventoryId, long planId) {
+        List<CampaignOffer> links = couponMapper.selectList(Wrappers.<CampaignOffer>lambdaQuery()
+                .eq(CampaignOffer::getInventoryId, inventoryId));
         for (CampaignOffer link : links) {
             if (link.getActivityId() != null) {
                 pageCache.evict(link.getActivityId());

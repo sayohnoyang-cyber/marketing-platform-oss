@@ -2,15 +2,43 @@ package com.sayohno.marketing.campaign.dao.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.sayohno.marketing.campaign.dao.entity.CampaignVisit;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDateTime;
 import java.util.List;
 
 @Mapper
 public interface CampaignVisitMapper extends BaseMapper<CampaignVisit> {
+    @Insert("""
+            <script>
+            INSERT IGNORE INTO campaign_visit
+            (id, visit_token_hash, activity_id, channel_id, visitor_id, user_id, visited_at, expire_at, valid_flag, create_time, update_time)
+            VALUES
+            <foreach collection="rows" item="row" separator=",">
+            (#{row.id}, #{row.visitTokenHash}, #{row.activityId}, #{row.channelId}, #{row.visitorId}, #{row.userId}, #{row.visitedAt}, #{row.expireAt}, #{row.validFlag}, #{row.createTime}, #{row.updateTime})
+            </foreach>
+            </script>
+            """)
+    int insertIgnoreBatch(@Param("rows") List<CampaignVisit> rows);
+
+    @Insert("""
+            INSERT IGNORE INTO campaign_visit
+            (id, visit_token_hash, activity_id, channel_id, visitor_id, user_id, visited_at, expire_at, valid_flag, create_time, update_time)
+            VALUES
+            (#{row.id}, #{row.visitTokenHash}, #{row.activityId}, #{row.channelId}, #{row.visitorId}, #{row.userId}, #{row.visitedAt}, #{row.expireAt}, #{row.validFlag}, #{row.createTime}, #{row.updateTime})
+            """)
+    int insertIgnoreOne(@Param("row") CampaignVisit row);
+
+    @Update("""
+            UPDATE campaign_visit
+            SET user_id = #{userId}, update_time = #{now}
+            WHERE id = #{visitId} AND user_id IS NULL
+            """)
+    int bindUserIfNull(@Param("visitId") long visitId, @Param("userId") long userId, @Param("now") LocalDateTime now);
     @Select("""
             SELECT COUNT(DISTINCT visitor_id) FROM campaign_visit
             WHERE activity_id = #{activityId} AND valid_flag = 1 AND visitor_id IS NOT NULL AND visitor_id != '' AND visitor_id NOT IN ('landing', 'anonymous')

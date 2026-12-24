@@ -4,6 +4,7 @@ import com.sayohno.marketing.campaign.ActivityStatuses;
 import com.sayohno.marketing.campaign.service.CampaignFlowService;
 import com.sayohno.marketing.common.result.ErrorCode;
 import com.sayohno.marketing.coupon.dao.mapper.OfferInventoryMapper;
+import com.sayohno.marketing.coupon.dao.mapper.OfferUserQuotaMapper;
 import com.sayohno.marketing.coupon.redis.OfferInventoryKeys;
 import com.sayohno.marketing.campaign.service.CampaignService;
 import com.sayohno.marketing.common.context.CurrentUser;
@@ -260,6 +261,7 @@ class AllocationRedisMysqlIT {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private StringRedisTemplate redis;
     @Autowired private OfferInventoryMapper inventoryMapper;
+    @Autowired private OfferUserQuotaMapper userQuotaMapper;
 
     @Test
     void deleteWaitsForConcurrentPublishAndPreservesAllocation() throws Exception {
@@ -320,10 +322,12 @@ class AllocationRedisMysqlIT {
         redis.delete(List.of(OfferInventoryKeys.planQuota(userId, plan),
                 OfferInventoryKeys.inventoryQuota(plan, userId, inventory)));
 
+        userQuotaMapper.insertIgnoreAnchor(userId, plan, LocalDateTime.now());
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             List<Future<Boolean>> results = new TransactionTemplate(transactions).execute(tx -> {
-                inventoryMapper.lockById(inventory);
+                // 去活动级热点锁后，同一用户并发落库改由 (user_id, plan_id) 点锁串行裁决。
+                userQuotaMapper.lockByUserAndPlan(userId, plan);
                 var pending = List.of("second", "third").stream().map(key -> pool.submit(() -> {
                     try {
                         claims.claimAllocation(userId, plan, inventory, IssuerScope.MERCHANT, key);
@@ -334,7 +338,7 @@ class AllocationRedisMysqlIT {
                         return false;
                     }
                 })).toList();
-                // 两笔请求已独立通过 Redis 预扣，均在等待数据库投放锁。
+                // 两笔请求已独立通过 Redis 预扣，均在等待用户方案配额点锁。
                 awaitLockWaiters(2);
                 return pending;
             });
@@ -347,6 +351,39 @@ class AllocationRedisMysqlIT {
             assertEquals(issuedFromPool, claims.receivedCount(userId, inventory));
             assertEquals(issuedFromPool, allocationService.find(inventory).getClaimedCount());
             assertEquals(6 - issuedFromPool, stockGateway.readAllocationRemaining(plan, inventory));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void differentUsersCommitConcurrentlyWithoutBlockingOnSingleUserQuotaAnchor() throws Exception {
+        Shop shop = shop();
+        asMerchant(shop);
+        LocalDateTime now = LocalDateTime.now();
+        long plan = templateService.create(shop.storeCode(), "去热点锁并发券", IssuerScope.MERCHANT, ApplyScope.STOREWIDE,
+                null, BenefitKind.AMOUNT_OFF, 10, now.minusDays(1), now.plusDays(2),
+                "{\"maxClaimsPerUser\":2}", "{\"capAmount\":1}").getId();
+        long inventory = allocationService.allocate(plan, 6, 2, "concurrent-pool-" + plan).getId();
+        long blockedUser = 801L;
+        long freeUser = 802L;
+        userQuotaMapper.insertIgnoreAnchor(blockedUser, plan, now);
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                // 锁定用户 A 的配额锚点，但用户 B 无需等待活动级全局行锁即可直接完成领券提交。
+                userQuotaMapper.lockByUserAndPlan(blockedUser, plan);
+                Future<Long> otherUserVoucher = pool.submit(() ->
+                        claims.claimAllocation(freeUser, plan, inventory, IssuerScope.MERCHANT, "free-user-req").getId());
+                try {
+                    assertNotEquals(0L, otherUserVoucher.get(5, TimeUnit.SECONDS));
+                } catch (Exception exception) {
+                    throw new RuntimeException(exception);
+                }
+            });
+            assertEquals(1, claims.receivedCount(freeUser, inventory));
+            assertEquals(1, allocationService.find(inventory).getClaimedCount());
         } finally {
             pool.shutdownNow();
         }

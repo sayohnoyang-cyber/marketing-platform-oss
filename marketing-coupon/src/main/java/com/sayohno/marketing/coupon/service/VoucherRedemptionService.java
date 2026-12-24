@@ -1,9 +1,11 @@
 package com.sayohno.marketing.coupon.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.sayohno.marketing.common.coupon.VoucherLifecycleHook;
 import com.sayohno.marketing.common.exception.BizException;
 import com.sayohno.marketing.common.outbox.OutboxStore;
 import com.sayohno.marketing.common.result.ErrorCode;
+import com.sayohno.marketing.common.tx.TransactionHooks;
 import com.sayohno.marketing.coupon.dao.entity.VoucherRedemption;
 import com.sayohno.marketing.coupon.dao.entity.OfferPlan;
 import com.sayohno.marketing.coupon.dao.entity.IssuedVoucher;
@@ -13,6 +15,8 @@ import com.sayohno.marketing.coupon.dao.mapper.IssuedVoucherMapper;
 import com.sayohno.marketing.coupon.enums.OfferPlanStatus;
 import com.sayohno.marketing.coupon.enums.RedemptionStatus;
 import com.sayohno.marketing.coupon.enums.VoucherStatus;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -31,6 +35,7 @@ import java.util.Map;
 
 @Service
 public class VoucherRedemptionService {
+    private static final Logger log = LoggerFactory.getLogger(VoucherRedemptionService.class);
     public static final String REDEEM_EVENT = "coupon.redeem";
     public static final String REFUND_EVENT = "coupon.refund";
     private final IssuedVoucherMapper userMapper;
@@ -38,12 +43,21 @@ public class VoucherRedemptionService {
     private final VoucherRedemptionMapper settlementMapper;
     private final OutboxStore outboxStore;
     private final TransactionTemplate transactionTemplate;
+    private final ObjectProvider<List<VoucherLifecycleHook>> lifecycleHooks;
 
     public VoucherRedemptionService(IssuedVoucherMapper userMapper,
                                    OfferPlanMapper templateMapper,
                                    VoucherRedemptionMapper settlementMapper,
                                    OutboxStore outboxStore) {
-        this(userMapper, templateMapper, settlementMapper, outboxStore, null);
+        this(userMapper, templateMapper, settlementMapper, outboxStore, null, null);
+    }
+
+    public VoucherRedemptionService(IssuedVoucherMapper userMapper,
+                                   OfferPlanMapper templateMapper,
+                                   VoucherRedemptionMapper settlementMapper,
+                                   OutboxStore outboxStore,
+                                   ObjectProvider<PlatformTransactionManager> transactionManagerProvider) {
+        this(userMapper, templateMapper, settlementMapper, outboxStore, transactionManagerProvider, null);
     }
 
     @Autowired
@@ -51,13 +65,15 @@ public class VoucherRedemptionService {
                                    OfferPlanMapper templateMapper,
                                    VoucherRedemptionMapper settlementMapper,
                                    OutboxStore outboxStore,
-                                   ObjectProvider<PlatformTransactionManager> transactionManagerProvider) {
+                                   ObjectProvider<PlatformTransactionManager> transactionManagerProvider,
+                                   ObjectProvider<List<VoucherLifecycleHook>> lifecycleHooks) {
         this.userMapper = userMapper;
         this.templateMapper = templateMapper;
         this.settlementMapper = settlementMapper;
         this.outboxStore = outboxStore;
         PlatformTransactionManager txManager = transactionManagerProvider == null ? null : transactionManagerProvider.getIfAvailable();
         this.transactionTemplate = txManager == null ? null : new TransactionTemplate(txManager);
+        this.lifecycleHooks = lifecycleHooks;
     }
 
     public BigDecimal quote(long userId, long couponId, BigDecimal orderAmount, String goodsNumber) {
@@ -147,6 +163,7 @@ public class VoucherRedemptionService {
         }
         outboxStore.append("redeem:" + settlement.getId(), REDEEM_EVENT, String.valueOf(couponId),
                 "{\"settlementId\":" + settlement.getId() + ",\"voucherId\":" + couponId + "}");
+        notifyRedemptionChangedAfterCommit(userId, coupon.getPlanId(), REDEEM_EVENT, couponId, settlement.getId());
         settlement.setStatus(RedemptionStatus.COMPLETED);
         return settlement;
     }
@@ -202,6 +219,7 @@ public class VoucherRedemptionService {
         }
         outboxStore.append("redeem:" + settlement.getId(), REDEEM_EVENT, String.valueOf(couponId),
                 "{\"settlementId\":" + settlement.getId() + ",\"voucherId\":" + couponId + "}");
+        notifyRedemptionChangedAfterCommit(userId, coupon.getPlanId(), REDEEM_EVENT, couponId, settlement.getId());
         return settlement;
     }
 
@@ -265,6 +283,7 @@ public class VoucherRedemptionService {
         }
         outboxStore.append("refund:" + settlement.getId(), REFUND_EVENT, String.valueOf(couponId),
                 "{\"settlementId\":" + settlement.getId() + ",\"voucherId\":" + couponId + "}");
+        notifyRedemptionChangedAfterCommit(userId, coupon.getPlanId(), REFUND_EVENT, couponId, settlement.getId());
         settlement.setStatus(RedemptionStatus.REFUNDED);
         settlement.setRefundAmount(refundAmount);
         settlement.setRefundedAt(refundedAt);
@@ -492,6 +511,30 @@ public class VoucherRedemptionService {
             throw new BizException(ErrorCode.NOT_FOUND, "结算记录不存在");
         }
         return settlement;
+    }
+
+    private void notifyRedemptionChangedAfterCommit(long userId, long planId, String eventType, long voucherId, Long settlementId) {
+        if (lifecycleHooks == null) {
+            return;
+        }
+        OfferPlan plan = templateMapper.selectById(planId);
+        if (plan == null || plan.getMerchantId() == null) {
+            return;
+        }
+        long merchantId = plan.getMerchantId();
+        TransactionHooks.afterCommit(() -> {
+            List<VoucherLifecycleHook> hooks = lifecycleHooks.getIfAvailable();
+            if (hooks == null || hooks.isEmpty()) {
+                return;
+            }
+            for (VoucherLifecycleHook hook : hooks) {
+                try {
+                    hook.onVoucherRedeemedOrRefunded(userId, merchantId, eventType, voucherId, settlementId);
+                } catch (RuntimeException exception) {
+                    log.warn("触发券核销/退款生命周期钩子失败。eventType={}, voucherId={}", eventType, voucherId, exception);
+                }
+            }
+        });
     }
 
     private void requireOrder(String orderNo) {

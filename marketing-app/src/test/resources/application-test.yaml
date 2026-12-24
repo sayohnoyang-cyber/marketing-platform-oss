@@ -18,6 +18,10 @@ spring:
 marketing:
   redis:
     enabled: false
+  session:
+    auth-state-cache-ttl: 0s
+  campaign:
+    async-visit-record: false
   outbox:
     publish-enabled: false
   shortlink:
@@ -26,3 +30,4 @@ marketing:
     grant-batch-scan-enabled: false
     claim-recovery-enabled: false
     voucher-lifecycle-scan-enabled: false
+    sweeper-enabled: false

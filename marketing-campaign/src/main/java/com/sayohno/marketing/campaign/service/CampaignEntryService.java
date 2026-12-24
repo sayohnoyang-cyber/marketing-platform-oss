@@ -12,30 +12,61 @@ import com.sayohno.marketing.campaign.dao.mapper.CampaignChannelMapper;
 import com.sayohno.marketing.campaign.dao.mapper.CampaignOfferMapper;
 import com.sayohno.marketing.campaign.dao.mapper.CampaignReservationMapper;
 import com.sayohno.marketing.campaign.dao.mapper.CampaignVisitMapper;
+import com.sayohno.marketing.campaign.redis.CampaignRedisKeys;
 import com.sayohno.marketing.campaign.web.dto.PersonalStateView;
+import com.sayohno.marketing.common.config.MarketingProperties;
+import com.sayohno.marketing.common.coupon.ClaimAttribution;
 import com.sayohno.marketing.common.exception.BizException;
 import com.sayohno.marketing.common.hash.RequestHashes;
 import com.sayohno.marketing.common.result.ErrorCode;
 import com.sayohno.marketing.coupon.dao.entity.OfferInventory;
+import com.sayohno.marketing.coupon.dao.entity.OfferPlan;
+import com.sayohno.marketing.coupon.dao.mapper.OfferPlanMapper;
+import com.sayohno.marketing.coupon.enums.InventoryStatus;
+import com.sayohno.marketing.coupon.enums.IssuerScope;
+import com.sayohno.marketing.coupon.enums.OfferPlanStatus;
 import com.sayohno.marketing.coupon.service.OfferInventoryService;
 import com.sayohno.marketing.coupon.service.OfferPlanService;
+import com.sayohno.marketing.coupon.service.OfferPolicyRules;
 import com.sayohno.marketing.coupon.service.VoucherClaimService;
 import com.sayohno.marketing.shortlink.dao.entity.Link;
 import com.sayohno.marketing.shortlink.service.LinkDirectoryService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * 活动落地页访问、短链入口、预约、人群资格与访客凭证校验服务。
+ * 活动落地页访问、短链入口、预约、人群资格与访客凭证校验服务：
+ * 1. /visit 与 /entry 签发含预生成雪花 visitId 的 HMAC-SHA256 无状态凭证，通过 CampaignVisitRecorder 异步批量落库；
+ * 2. verifyCredential / requireVisit 走纯 CPU 验签（0 DB），匿名凭证（userId=0）默认走 Redis NX 单用户绑定并异步补写 userId；
+ * 3. 活动/渠道/投放/券时间窗统一复用 CampaignPageCache 双层快照；
+ * 4. 新客/会员人群资格接入 CampaignEligibilityCache 无库化缓存。
  */
 @Service
 public class CampaignEntryService {
+    private static final DefaultRedisScript<Long> BIND_ANONYMOUS_VISIT = new DefaultRedisScript<>("""
+            local owner = redis.call('GET', KEYS[1])
+            if not owner then
+                redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]))
+                return 1
+            end
+            if owner == ARGV[1] then
+                return 2
+            end
+            return 0
+            """, Long.class);
+
     private final CampaignService campaignService;
     private final CampaignChannelMapper channelMapper;
     private final CampaignOfferMapper couponMapper;
@@ -47,6 +78,12 @@ public class CampaignEntryService {
     private final VoucherClaimService claimService;
     private final CampaignPageCache pageCache;
     private final Clock clock;
+    private final CampaignVisitCredential visitCredential;
+    private final CampaignVisitRecorder visitRecorder;
+    private final CampaignEligibilityCache eligibilityCache;
+    private final ObjectProvider<OfferPlanMapper> offerPlanMapperProvider;
+    private final ObjectProvider<StringRedisTemplate> redisProvider;
+    private final MarketingProperties properties;
 
     public CampaignEntryService(CampaignService campaignService,
                                 CampaignChannelMapper channelMapper,
@@ -59,6 +96,29 @@ public class CampaignEntryService {
                                 VoucherClaimService claimService,
                                 CampaignPageCache pageCache,
                                 Clock clock) {
+        this(campaignService, channelMapper, couponMapper, visitMapper, reservationMapper,
+                linkDirectoryService, templateService, allocationService, claimService, pageCache, clock,
+                null, null, null, null, null, new MarketingProperties());
+    }
+
+    @Autowired
+    public CampaignEntryService(CampaignService campaignService,
+                                CampaignChannelMapper channelMapper,
+                                CampaignOfferMapper couponMapper,
+                                CampaignVisitMapper visitMapper,
+                                CampaignReservationMapper reservationMapper,
+                                LinkDirectoryService linkDirectoryService,
+                                OfferPlanService templateService,
+                                OfferInventoryService allocationService,
+                                VoucherClaimService claimService,
+                                CampaignPageCache pageCache,
+                                Clock clock,
+                                CampaignVisitCredential visitCredential,
+                                CampaignVisitRecorder visitRecorder,
+                                CampaignEligibilityCache eligibilityCache,
+                                ObjectProvider<OfferPlanMapper> offerPlanMapperProvider,
+                                ObjectProvider<StringRedisTemplate> redisProvider,
+                                MarketingProperties properties) {
         this.campaignService = campaignService;
         this.channelMapper = channelMapper;
         this.couponMapper = couponMapper;
@@ -70,11 +130,32 @@ public class CampaignEntryService {
         this.claimService = claimService;
         this.pageCache = pageCache;
         this.clock = clock;
+        this.properties = properties == null ? new MarketingProperties() : properties;
+        this.visitCredential = visitCredential != null ? visitCredential : new CampaignVisitCredential(this.properties, clock);
+        this.visitRecorder = visitRecorder;
+        this.eligibilityCache = eligibilityCache;
+        this.offerPlanMapperProvider = offerPlanMapperProvider;
+        this.redisProvider = redisProvider;
+    }
+
+    /**
+     * 读取活动双层缓存快照（命中 L1 Caffeine 时 0 DB + 0 Redis）；活动不存在时抛出 NOT_FOUND。
+     */
+    public CampaignPageCache.PageSnapshot loadActivitySnapshot(long activityId) {
+        CampaignPageCache.PageSnapshot snapshot = pageCache.getOrLoad(activityId, () -> loadPageSnapshot(activityId));
+        if (snapshot == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "活动不存在");
+        }
+        return snapshot;
     }
 
     public Map<String, Object> visit(long activityId, String channelCode, String visitorId, boolean recordVisit) {
-        CampaignPageCache.PageSnapshot snapshot = pageCache.getOrLoad(activityId, () -> loadPageSnapshot(activityId));
-        return renderFromSnapshot(snapshot, channelCode, visitorId, recordVisit);
+        return visit(activityId, channelCode, visitorId, recordVisit, null);
+    }
+
+    public Map<String, Object> visit(long activityId, String channelCode, String visitorId, boolean recordVisit, Long userId) {
+        CampaignPageCache.PageSnapshot snapshot = loadActivitySnapshot(activityId);
+        return renderFromSnapshot(snapshot, channelCode, visitorId, recordVisit, userId);
     }
 
     public Map<String, Object> warmPageCache(long activityId) {
@@ -83,6 +164,10 @@ public class CampaignEntryService {
     }
 
     public Map<String, Object> entry(String shortUri, String channelCode, String visitorId, boolean recordVisit) {
+        return entry(shortUri, channelCode, visitorId, recordVisit, null);
+    }
+
+    public Map<String, Object> entry(String shortUri, String channelCode, String visitorId, boolean recordVisit, Long userId) {
         Link link = linkDirectoryService.findByShortUri(shortUri);
         if (link == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "短链不存在");
@@ -121,11 +206,12 @@ public class CampaignEntryService {
                 source = channel.getName();
             }
         }
+        LocalDateTime now = LocalDateTime.now(clock);
         ActivityPhase phase = campaignService.phase(activity);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("activityId", activity.getId());
         body.put("phase", phase.name());
-        body.put("serverTime", LocalDateTime.now(clock).toString());
+        body.put("serverTime", now.toString());
         body.put("source", blocked == null ? source : "UNAVAILABLE");
         body.put("action", action(activity, blocked));
         body.put("reason", blocked == null ? "" : blocked);
@@ -148,25 +234,14 @@ public class CampaignEntryService {
             }
         }
         if (recordVisit && blocked == null && !"ENDED".equals(body.get("action"))) {
-            String raw = UUID.randomUUID().toString().replace("-", "");
-            CampaignVisit visit = new CampaignVisit();
-            visit.setVisitTokenHash(RequestHashes.sha256(raw));
-            visit.setActivityId(activity.getId());
-            visit.setChannelId(channelId);
-            visit.setVisitorId(visitorId);
-            visit.setVisitedAt(LocalDateTime.now(clock));
-            visit.setExpireAt(LocalDateTime.now(clock).plusMinutes(30));
-            visit.setValidFlag(1);
-            visitMapper.insert(visit);
-            body.put("credential", raw);
-            body.put("credentialExpireAt", visit.getExpireAt().toString());
+            issueVisitCredential(body, activity.getId(), channelId, userId, visitorId, now);
         }
         return body;
     }
 
     @Transactional
     public CampaignReservation reserve(long userId, long activityId, String credential) {
-        CampaignVisit visit = requireVisit(activityId, credential, userId);
+        VerifiedVisit visit = verifyCredential(activityId, credential, userId);
         CampaignActivity activity = campaignService.requireReadable(activityId);
         if (!campaignService.phase(activity).reservationOpen()) {
             throw new BizException(ErrorCode.CONFLICT, "当前不在预约时间");
@@ -184,14 +259,14 @@ public class CampaignEntryService {
             CampaignReservation created = new CampaignReservation();
             created.setActivityId(activityId);
             created.setUserId(userId);
-            created.setChannelId(visit.getChannelId());
+            created.setChannelId(visit.channelId());
             created.setStatus(ActivityStatuses.RESERVED);
             created.setReservedAt(now);
             reservationMapper.insert(created);
             return created;
         }
         existing.setStatus(ActivityStatuses.RESERVED);
-        existing.setChannelId(visit.getChannelId());
+        existing.setChannelId(visit.channelId());
         existing.setReservedAt(now);
         existing.setCancelledAt(null);
         reservationMapper.updateById(existing);
@@ -222,25 +297,29 @@ public class CampaignEntryService {
     }
 
     public PersonalStateView getPersonalState(long activityId, long userId) {
-        CampaignActivity activity = campaignService.requireReadable(activityId);
+        CampaignPageCache.PageSnapshot snapshot = loadActivitySnapshot(activityId);
         boolean reserved = reservationMapper.selectCount(Wrappers.<CampaignReservation>lambdaQuery()
                 .eq(CampaignReservation::getActivityId, activityId)
                 .eq(CampaignReservation::getUserId, userId)
                 .eq(CampaignReservation::getStatus, ActivityStatuses.RESERVED)) > 0;
-        CampaignOffer linked = couponMapper.selectOne(Wrappers.<CampaignOffer>lambdaQuery()
-                .eq(CampaignOffer::getActivityId, activityId));
-        long claimed = linked == null || linked.getInventoryId() == null ? 0
-                : claimService.receivedCount(userId, linked.getInventoryId());
-        String eligibilityReason = eligibilityFailure(activity, userId);
+        long claimed = snapshot.inventoryId() == null ? 0
+                : claimService.receivedCount(userId, snapshot.inventoryId());
+        String eligibilityReason = eligibilityFailure(snapshot.activityType(), snapshot.merchantId(), userId);
         return new PersonalStateView(reserved, claimed, eligibilityReason == null, eligibilityReason == null ? "" : eligibilityReason);
     }
 
     public String eligibilityFailure(CampaignActivity activity, long userId) {
-        String type = activity.getActivityType();
-        if ("新客领取活动".equals(type) && claimService.hasMerchantVoucher(userId, activity.getMerchantId())) {
+        return eligibilityFailure(activity.getActivityType(), activity.getMerchantId(), userId);
+    }
+
+    public String eligibilityFailure(String activityType, long merchantId, long userId) {
+        if (eligibilityCache != null) {
+            return eligibilityCache.checkEligibilityFailure(activityType, merchantId, userId);
+        }
+        if ("新客领取活动".equals(activityType) && claimService.hasMerchantVoucher(userId, merchantId)) {
             return "本活动仅限新用户参与";
         }
-        if ("会员专享活动".equals(type) && !claimService.hasRedeemedMerchantVoucher(userId, activity.getMerchantId())) {
+        if ("会员专享活动".equals(activityType) && !claimService.hasRedeemedMerchantVoucher(userId, merchantId)) {
             return "本活动仅限已有核销记录的会员参与";
         }
         return null;
@@ -248,13 +327,114 @@ public class CampaignEntryService {
 
     @Transactional
     public void identifyVisitor(long activityId, String credential, long userId) {
-        requireVisit(activityId, credential, userId);
+        verifyCredential(activityId, credential, userId);
     }
 
-    public CampaignVisit requireVisit(long activityId, String credential, long userId) {
+    /**
+     * 校验访问凭证（优先 HMAC 无状态纯 CPU 验签，0 DB；匿名凭证默认 Redis NX 单用户绑定并异步回写 userId）。
+     */
+    public VerifiedVisit verifyCredential(long activityId, String credential, long userId) {
         if (credential == null || credential.isBlank()) {
             throw new BizException(ErrorCode.VALIDATION, "缺少访问凭证");
         }
+        if (visitCredential.isSignedFormat(credential)) {
+            CampaignVisitCredential.ParsedCredential parsed = visitCredential.verify(credential);
+            if (parsed.activityId() != activityId) {
+                throw new BizException(ErrorCode.CONFLICT, "访问凭证不属于这场活动");
+            }
+            LocalDateTime now = LocalDateTime.now(clock);
+            if (!now.isBefore(parsed.expireAt())) {
+                throw new BizException(ErrorCode.CONFLICT, "访问凭证已过期");
+            }
+            if (parsed.userId() != null && parsed.userId() > 0) {
+                if (!parsed.userId().equals(userId)) {
+                    throw new BizException(ErrorCode.CONFLICT, "访问凭证已绑定其他用户");
+                }
+            } else {
+                bindAnonymousVisit(parsed, userId, now);
+            }
+            return new VerifiedVisit(
+                    parsed.visitId(),
+                    parsed.activityId(),
+                    parsed.channelId(),
+                    parsed.visitorId(),
+                    userId,
+                    parsed.visitedAt(),
+                    parsed.expireAt()
+            );
+        }
+        CampaignVisit legacy = requireLegacyVisitFromDb(activityId, credential, userId);
+        return new VerifiedVisit(
+                legacy.getId(),
+                legacy.getActivityId(),
+                legacy.getChannelId(),
+                legacy.getVisitorId(),
+                userId,
+                legacy.getVisitedAt(),
+                legacy.getExpireAt()
+        );
+    }
+
+    public CampaignVisit requireVisit(long activityId, String credential, long userId) {
+        VerifiedVisit verified = verifyCredential(activityId, credential, userId);
+        CampaignVisit visit = new CampaignVisit();
+        visit.setId(verified.visitId());
+        visit.setActivityId(verified.activityId());
+        visit.setChannelId(verified.channelId());
+        visit.setVisitorId(verified.visitorId());
+        visit.setUserId(verified.userId());
+        visit.setVisitedAt(verified.visitedAt());
+        visit.setExpireAt(verified.expireAt());
+        visit.setValidFlag(1);
+        return visit;
+    }
+
+    private void bindAnonymousVisit(CampaignVisitCredential.ParsedCredential parsed, long userId, LocalDateTime now) {
+        StringRedisTemplate redis = redisProvider == null ? null : redisProvider.getIfAvailable();
+        if (redis != null && properties.getCampaign().isAnonymousCredentialRedisBind()) {
+            long ttlSec = Math.max(1L, Duration.between(now, parsed.expireAt()).getSeconds());
+            Long result;
+            try {
+                result = redis.execute(
+                        BIND_ANONYMOUS_VISIT,
+                        List.of(CampaignRedisKeys.visitBind(parsed.visitId())),
+                        String.valueOf(userId),
+                        String.valueOf(ttlSec)
+                );
+            } catch (RuntimeException exception) {
+                throw new BizException(ErrorCode.CONFLICT, "访问凭证校验服务暂不可用，请刷新页面重试");
+            }
+            if (Long.valueOf(0L).equals(result)) {
+                throw new BizException(ErrorCode.CONFLICT, "访问凭证已绑定其他用户");
+            }
+            if (Long.valueOf(1L).equals(result) && visitRecorder != null) {
+                visitRecorder.recordUserBinding(
+                        parsed.visitId(), parsed.activityId(), parsed.channelId(),
+                        parsed.visitorId(), userId, parsed.visitedAt(), parsed.expireAt());
+            }
+            return;
+        }
+        // 无 Redis 单测或关闭 Redis 绑定时，走 DB 侧单用户绑定校验，保持与既有单测一致。
+        CampaignVisit row = visitMapper.selectById(parsed.visitId());
+        if (row != null) {
+            if (row.getUserId() == null) {
+                if (visitMapper.bindUserIfNull(parsed.visitId(), userId, now) == 0) {
+                    CampaignVisit raced = visitMapper.selectById(parsed.visitId());
+                    if (raced != null && raced.getUserId() != null && !raced.getUserId().equals(userId)) {
+                        throw new BizException(ErrorCode.CONFLICT, "访问凭证已绑定其他用户");
+                    }
+                }
+            } else if (!row.getUserId().equals(userId)) {
+                throw new BizException(ErrorCode.CONFLICT, "访问凭证已绑定其他用户");
+            }
+        } else if (visitRecorder != null) {
+            visitRecorder.recordUserBinding(
+                    parsed.visitId(), parsed.activityId(), parsed.channelId(),
+                    parsed.visitorId(), userId, parsed.visitedAt(), parsed.expireAt());
+        }
+    }
+
+    private CampaignVisit requireLegacyVisitFromDb(long activityId, String credential, long userId) {
         CampaignVisit visit = visitMapper.selectOne(Wrappers.<CampaignVisit>lambdaQuery()
                 .eq(CampaignVisit::getVisitTokenHash, RequestHashes.sha256(credential)));
         if (visit == null || visit.getValidFlag() == null || visit.getValidFlag() != 1) {
@@ -275,8 +455,44 @@ public class CampaignEntryService {
         return visit;
     }
 
+    private void issueVisitCredential(Map<String, Object> body,
+                                      long activityId,
+                                      Long channelId,
+                                      Long userId,
+                                      String visitorId,
+                                      LocalDateTime now) {
+        LocalDateTime expireAt = now.plusMinutes(30);
+        long visitId = visitRecorder != null ? visitRecorder.nextVisitId() : com.baomidou.mybatisplus.core.toolkit.IdWorker.getId();
+        String raw = visitCredential.sign(visitId, activityId, channelId, userId, visitorId, now, expireAt);
+        CampaignVisit visit = new CampaignVisit();
+        visit.setId(visitId);
+        visit.setVisitTokenHash(RequestHashes.sha256(raw));
+        visit.setActivityId(activityId);
+        visit.setChannelId(channelId);
+        visit.setVisitorId(visitorId);
+        visit.setUserId(userId);
+        visit.setVisitedAt(now);
+        visit.setExpireAt(expireAt);
+        visit.setValidFlag(1);
+        if (visitRecorder != null) {
+            visitRecorder.record(visit);
+        } else {
+            visitMapper.insert(visit);
+        }
+        body.put("credential", raw);
+        body.put("credentialExpireAt", expireAt.toString());
+    }
+
     private CampaignPageCache.PageSnapshot loadPageSnapshot(long activityId) {
-        CampaignActivity activity = campaignService.requireReadable(activityId);
+        CampaignActivity activity;
+        try {
+            activity = campaignService.requireReadable(activityId);
+        } catch (BizException exception) {
+            if (exception.getErrorCode() == ErrorCode.NOT_FOUND) {
+                return null;
+            }
+            throw exception;
+        }
         Integer linkEnableStatus = null;
         if (activity.getMainLinkId() != null) {
             Link link = linkDirectoryService.findExisting(activity.getMainLinkId());
@@ -292,15 +508,42 @@ public class CampaignEntryService {
         Integer claimed = null;
         Integer maxClaimsPerUser = null;
         Map<String, Object> publicOffer = Map.of();
+        OfferPlanStatus planStatus = null;
+        LocalDateTime planUsableFrom = null;
+        LocalDateTime planUsableUntil = null;
+        Integer planMaxClaimsPerUser = null;
+        IssuerScope planIssuerScope = null;
+        InventoryStatus inventoryStatus = null;
         if (linked != null) {
             planId = linked.getPlanId();
             publicOffer = templateService.publicOffer(linked.getPlanId(), activity.getMerchantId());
+            OfferPlanMapper planMapper = offerPlanMapperProvider == null ? null : offerPlanMapperProvider.getIfAvailable();
+            if (planMapper != null) {
+                OfferPlan plan = planMapper.selectById(planId);
+                if (plan != null) {
+                    planStatus = plan.getStatus();
+                    planUsableFrom = plan.getUsableFrom();
+                    planUsableUntil = plan.getUsableUntil();
+                    planMaxClaimsPerUser = OfferPolicyRules.maxClaimsPerUser(plan.getClaimPolicy());
+                    planIssuerScope = plan.getIssuerScope();
+                }
+            } else {
+                Object statusObj = publicOffer.get("couponStatus");
+                if (statusObj instanceof OfferPlanStatus status) {
+                    planStatus = status;
+                }
+                Object endObj = publicOffer.get("couponValidEndTime");
+                if (endObj instanceof LocalDateTime end) {
+                    planUsableUntil = end;
+                }
+            }
             if (linked.getInventoryId() != null) {
                 inventoryId = linked.getInventoryId();
                 OfferInventory allocation = allocationService.find(inventoryId);
                 quantity = allocation.getQuantity();
                 claimed = allocation.getClaimedCount();
                 maxClaimsPerUser = allocation.getMaxClaimsPerUser();
+                inventoryStatus = allocation.getStatus();
             }
         }
         Map<String, CampaignPageCache.ChannelSnapshot> channelMap = new LinkedHashMap<>();
@@ -315,11 +558,12 @@ public class CampaignEntryService {
                 activity.getWarmupStartTime(), activity.getStartTime(), activity.getEndTime(),
                 activity.getMainLinkId(), activity.getMainEnabled(), linkEnableStatus,
                 planId, inventoryId, quantity, claimed, maxClaimsPerUser,
-                publicOffer, channelMap);
+                publicOffer, channelMap,
+                planStatus, planUsableFrom, planUsableUntil, planMaxClaimsPerUser, planIssuerScope, inventoryStatus);
     }
 
     private Map<String, Object> renderFromSnapshot(CampaignPageCache.PageSnapshot snapshot, String channelCode,
-                                                   String visitorId, boolean recordVisit) {
+                                                   String visitorId, boolean recordVisit, Long userId) {
         LocalDateTime now = LocalDateTime.now(clock);
         ActivityPhase phase = ActivityPhase.of(snapshot.status(), snapshot.warmupStartTime(),
                 snapshot.startTime(), snapshot.endTime(), now);
@@ -372,18 +616,7 @@ public class CampaignEntryService {
             }
         }
         if (recordVisit && blocked == null && !"ENDED".equals(actionValue)) {
-            String raw = UUID.randomUUID().toString().replace("-", "");
-            CampaignVisit visit = new CampaignVisit();
-            visit.setVisitTokenHash(RequestHashes.sha256(raw));
-            visit.setActivityId(snapshot.activityId());
-            visit.setChannelId(channelId);
-            visit.setVisitorId(visitorId);
-            visit.setVisitedAt(now);
-            visit.setExpireAt(now.plusMinutes(30));
-            visit.setValidFlag(1);
-            visitMapper.insert(visit);
-            body.put("credential", raw);
-            body.put("credentialExpireAt", visit.getExpireAt().toString());
+            issueVisitCredential(body, snapshot.activityId(), channelId, userId, visitorId, now);
         }
         return body;
     }
@@ -442,5 +675,22 @@ public class CampaignEntryService {
             return allocation.getClaimedCount() < allocation.getQuantity() ? "CLAIM" : "SOLD_OUT";
         }
         return "UNAVAILABLE";
+    }
+
+    /**
+     * 经过 HMAC 验签与用户归属校验的轻量访问视图，可直接转换为 ClaimAttribution 透传给领券域。
+     */
+    public record VerifiedVisit(
+            long visitId,
+            long activityId,
+            Long channelId,
+            String visitorId,
+            long userId,
+            LocalDateTime visitedAt,
+            LocalDateTime expireAt
+    ) {
+        public ClaimAttribution toClaimAttribution() {
+            return new ClaimAttribution(activityId, channelId, visitId, visitorId, visitedAt, expireAt);
+        }
     }
 }

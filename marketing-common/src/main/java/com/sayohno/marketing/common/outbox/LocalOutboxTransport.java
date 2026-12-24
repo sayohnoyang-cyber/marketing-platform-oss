@@ -16,14 +16,16 @@ public class LocalOutboxTransport implements OutboxTransport {
 
     @Override
     public void dispatch(OutboxEvent event) {
-        List<OutboxHandler> matched = handlers.stream()
-                .filter(handler -> handler.supports(event.getEventType()))
-                .toList();
-        if (matched.isEmpty()) {
-            throw new IllegalStateException("没有消费者: " + event.getEventType());
+        int matched = 0;
+        String eventType = event.getEventType();
+        for (OutboxHandler handler : handlers) {
+            if (handler.supports(eventType)) {
+                matched++;
+                handler.handle(event);
+            }
         }
-        for (OutboxHandler handler : matched) {
-            handler.handle(event);
+        if (matched == 0) {
+            throw new IllegalStateException("没有消费者: " + eventType);
         }
     }
 }

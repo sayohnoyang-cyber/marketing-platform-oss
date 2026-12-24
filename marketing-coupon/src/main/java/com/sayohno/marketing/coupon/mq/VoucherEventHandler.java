@@ -2,6 +2,7 @@ package com.sayohno.marketing.coupon.mq;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sayohno.marketing.common.coupon.ClaimAttribution;
 import com.sayohno.marketing.common.outbox.InboxGuard;
 import com.sayohno.marketing.common.outbox.OutboxEvent;
 import com.sayohno.marketing.common.outbox.OutboxHandler;
@@ -9,6 +10,7 @@ import com.sayohno.marketing.coupon.service.VoucherClaimService;
 import com.sayohno.marketing.coupon.service.VoucherRedemptionService;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDateTime;
 import java.util.Set;
 
 @Component
@@ -42,8 +44,9 @@ public class VoucherEventHandler implements OutboxHandler {
     @Override
     public void handle(OutboxEvent event) {
         if (VoucherClaimService.ASYNC_CLAIM_EVENT.equals(event.getEventType())) {
-            // 异步领券落库必须脱离外层事务执行：内部依赖“独立事务提交后释放 Redis hold”，且瞬时异常需直接抛出重试。
-            inboxGuard.onceWithoutOuterTx("coupon-event", event, this::dispatchAsyncClaim);
+            // 异步领券落库自身具备 claim_ticket 状态机强幂等守卫，使用 Fast 路径跳过前置 isSeen 查询，
+            // 脱离外层事务执行，瞬时异常直接抛出不写 Inbox 保留重试资格，终态完成后单次 INSERT IGNORE 登记 Inbox。
+            inboxGuard.onceWithoutOuterTxFast("coupon-event", event, this::dispatchAsyncClaim);
             return;
         }
         inboxGuard.once("coupon-event", event, received -> {
@@ -72,6 +75,37 @@ public class VoucherEventHandler implements OutboxHandler {
         if (requestRowId <= 0) {
             throw new IllegalArgumentException("异步领券事件缺少 requestRowId");
         }
-        claimService.completeAsyncClaim(requestRowId, token);
+        ClaimAttribution attribution = parseAttribution(payload);
+        claimService.completeAsyncClaim(requestRowId, token, attribution);
+    }
+
+    private static ClaimAttribution parseAttribution(JsonNode payload) {
+        Long activityId = nullableLong(payload, "activityId");
+        Long channelId = nullableLong(payload, "channelId");
+        Long visitId = nullableLong(payload, "visitId");
+        String visitorId = nullableText(payload, "visitorId");
+        LocalDateTime visitedAt = nullableDateTime(payload, "visitedAt");
+        LocalDateTime visitExpireAt = nullableDateTime(payload, "visitExpireAt");
+        if (activityId == null && channelId == null && visitId == null && visitorId == null) {
+            return null;
+        }
+        return new ClaimAttribution(activityId, channelId, visitId, visitorId, visitedAt, visitExpireAt);
+    }
+
+    private static Long nullableLong(JsonNode node, String field) {
+        return node.hasNonNull(field) ? node.get(field).asLong() : null;
+    }
+
+    private static String nullableText(JsonNode node, String field) {
+        if (!node.hasNonNull(field)) {
+            return null;
+        }
+        String text = node.get(field).asText();
+        return text == null || text.isBlank() ? null : text;
+    }
+
+    private static LocalDateTime nullableDateTime(JsonNode node, String field) {
+        String text = nullableText(node, field);
+        return text == null ? null : LocalDateTime.parse(text);
     }
 }

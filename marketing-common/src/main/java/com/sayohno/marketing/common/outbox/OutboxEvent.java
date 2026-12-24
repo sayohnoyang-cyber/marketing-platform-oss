@@ -19,4 +19,5 @@ public class OutboxEvent extends PersistentEntity {
     private Integer retryCount;
     private LocalDateTime nextRetryAt;
     private String lastError;
+    private String claimToken;
 }

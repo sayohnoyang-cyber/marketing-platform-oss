@@ -1,6 +1,7 @@
 package com.sayohno.marketing.coupon.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.sayohno.marketing.common.coupon.VoucherLifecycleHook;
 import com.sayohno.marketing.common.exception.BizException;
 import com.sayohno.marketing.common.result.ErrorCode;
 import com.sayohno.marketing.common.tx.TransactionHooks;
@@ -17,6 +18,10 @@ import com.sayohno.marketing.coupon.dao.entity.IssuedVoucher;
 import com.sayohno.marketing.coupon.enums.ClaimTicketStatus;
 import com.sayohno.marketing.coupon.enums.InventoryStatus;
 import com.sayohno.marketing.coupon.stock.OfferStockGateway;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,6 +36,7 @@ import java.util.stream.Collectors;
 
 @Service
 public class OfferInventoryService {
+    private static final Logger log = LoggerFactory.getLogger(OfferInventoryService.class);
     private final OfferInventoryMapper allocationMapper;
     private final OfferInventoryCommandMapper commandMapper;
     private final OfferPlanMapper templateMapper;
@@ -38,7 +44,8 @@ public class OfferInventoryService {
     private final ClaimTicketMapper claimTicketMapper;
     private final OfferPlanService templateService;
     private final OfferStockGateway stockGateway;
-    private final org.springframework.beans.factory.ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redis;
+    private final ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redis;
+    private final ObjectProvider<List<VoucherLifecycleHook>> lifecycleHooks;
 
     public OfferInventoryService(OfferInventoryMapper allocationMapper,
                                    OfferInventoryCommandMapper commandMapper,
@@ -46,7 +53,22 @@ public class OfferInventoryService {
                                    IssuedVoucherMapper userMapper,
                                    ClaimTicketMapper claimTicketMapper,
                                    OfferPlanService templateService,
-                                   OfferStockGateway stockGateway, org.springframework.beans.factory.ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redis) {
+                                   OfferStockGateway stockGateway,
+                                   ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redis) {
+        this(allocationMapper, commandMapper, templateMapper, userMapper, claimTicketMapper,
+                templateService, stockGateway, redis, null);
+    }
+
+    @Autowired
+    public OfferInventoryService(OfferInventoryMapper allocationMapper,
+                                   OfferInventoryCommandMapper commandMapper,
+                                   OfferPlanMapper templateMapper,
+                                   IssuedVoucherMapper userMapper,
+                                   ClaimTicketMapper claimTicketMapper,
+                                   OfferPlanService templateService,
+                                   OfferStockGateway stockGateway,
+                                   ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redis,
+                                   ObjectProvider<List<VoucherLifecycleHook>> lifecycleHooks) {
         this.allocationMapper = allocationMapper;
         this.commandMapper = commandMapper;
         this.templateMapper = templateMapper;
@@ -55,19 +77,18 @@ public class OfferInventoryService {
         this.templateService = templateService;
         this.stockGateway = stockGateway;
         this.redis = redis;
+        this.lifecycleHooks = lifecycleHooks;
     }
 
     /**
-     * 计算可用于初始化 Redis 库存缓存的真实剩余：数据库剩余减去在途已预扣（RESERVED）票据数，
+     * 计算可用于初始化 Redis 库存缓存的真实剩余：先读 Redis K6（尚未落库在途预扣），再扣减数据库已领与 RESERVED 票据，
      * 防止 Redis 键丢失或预热时把在途未落库的预扣重新放回可用库存。
      */
     public int availableForCache(OfferInventory allocation) {
+        long pendingHolds = safeCountPendingHolds(allocation.getPlanId(), allocation.getId());
         int dbRemaining = Math.max(0, allocation.getQuantity() - allocation.getClaimedCount());
-        Long reserved = claimTicketMapper.selectCount(Wrappers.<ClaimTicket>lambdaQuery()
-                .eq(ClaimTicket::getInventoryId, allocation.getId())
-                .eq(ClaimTicket::getStatus, ClaimTicketStatus.RESERVED));
-        int inFlight = reserved == null ? 0 : reserved.intValue();
-        return Math.max(0, dbRemaining - inFlight);
+        int dbReserved = countInFlightReserved(allocation.getId());
+        return (int) Math.max(0L, (long) dbRemaining - dbReserved - pendingHolds);
     }
 
     /**
@@ -216,24 +237,34 @@ public class OfferInventoryService {
             TransactionHooks.afterCommit(() -> {
                 stockGateway.invalidatePlanStock(planId);
                 stockGateway.increaseAllocationIfPresent(planId, inventoryId, delta);
+                stockGateway.bumpAllocationEpoch(planId, inventoryId);
+                notifyInventoryChanged(inventoryId, planId);
             });
         } else if (delta < 0) {
             if (!allowReduce) {
                 throw new BizException(ErrorCode.CONFLICT, "开场后不能减少投放");
             }
             int reduce = -delta;
-            int inFlight = countInFlightReserved(inventoryId);
-            if (allocation.getQuantity() - allocation.getClaimedCount() - inFlight < reduce) {
+            // 先读 Redis K6（尚未落库在途预扣），再查 DB RESERVED，避免调减穿透在途预扣导致超退库存。
+            long pendingHolds = safeCountPendingHolds(planId, inventoryId);
+            long inFlight = countInFlightReserved(inventoryId) + pendingHolds;
+            if ((long) allocation.getQuantity() - allocation.getClaimedCount() - inFlight < reduce) {
                 throw new BizException(ErrorCode.VALIDATION, "减少后的投放不能少于已领取及在途预扣数量");
             }
-            // 先在事务内扣减 Redis 缓存（不足则立即抛错阻止 DB 退库），并在 DB 回滚时自动补回缓存，避免双写不一致。
+            // 先在事务内扣减 Redis 缓存（不足或键缺失且存在在途预扣则立即抛错阻止 DB 退库），并在 DB 回滚时自动补回缓存。
             stockGateway.decreaseAllocationIfPresent(planId, inventoryId, reduce);
             TransactionHooks.afterRollback(() -> stockGateway.increaseAllocationIfPresent(planId, inventoryId, reduce));
             if (allocationMapper.reduceQuantity(inventoryId, reduce, allocation.getQuantity(), LocalDateTime.now()) != 1) {
                 throw new BizException(ErrorCode.VALIDATION, "减少后的投放不能少于已领取数量");
             }
             templateMapper.returnUnallocated(planId, reduce, LocalDateTime.now());
-            TransactionHooks.afterCommit(() -> stockGateway.invalidatePlanStock(planId));
+            TransactionHooks.afterCommit(() -> {
+                stockGateway.invalidatePlanStock(planId);
+                stockGateway.bumpAllocationEpoch(planId, inventoryId);
+                notifyInventoryChanged(inventoryId, planId);
+            });
+        } else if (maxClaimsPerUser != allocation.getMaxClaimsPerUser()) {
+            TransactionHooks.afterCommit(() -> notifyInventoryChanged(inventoryId, planId));
         }
         return allocationMapper.selectById(inventoryId);
     }
@@ -258,8 +289,38 @@ public class OfferInventoryService {
             templateMapper.returnUnallocated(planId, unclaimed, LocalDateTime.now());
             TransactionHooks.afterCommit(() -> stockGateway.invalidatePlanStock(planId));
         }
-        TransactionHooks.afterCommit(() -> stockGateway.deleteAllocation(planId, inventoryId));
+        TransactionHooks.afterCommit(() -> {
+            stockGateway.deleteAllocation(planId, inventoryId);
+            stockGateway.bumpAllocationEpoch(planId, inventoryId);
+            notifyInventoryChanged(inventoryId, planId);
+        });
         return allocationMapper.selectById(inventoryId);
+    }
+
+    private long safeCountPendingHolds(long planId, long inventoryId) {
+        try {
+            return stockGateway.countPendingHolds(planId, inventoryId);
+        } catch (RuntimeException exception) {
+            log.warn("读取投放 K6 在途预扣计数失败，按 0 降级。planId={}, inventoryId={}", planId, inventoryId, exception);
+            return 0L;
+        }
+    }
+
+    private void notifyInventoryChanged(long inventoryId, long planId) {
+        if (lifecycleHooks == null) {
+            return;
+        }
+        List<VoucherLifecycleHook> hooks = lifecycleHooks.getIfAvailable();
+        if (hooks == null || hooks.isEmpty()) {
+            return;
+        }
+        for (VoucherLifecycleHook hook : hooks) {
+            try {
+                hook.onInventoryChanged(inventoryId, planId);
+            } catch (RuntimeException exception) {
+                log.warn("通知投放变更生命周期钩子失败。inventoryId={}, planId={}", inventoryId, planId, exception);
+            }
+        }
     }
 
     private int countInFlightReserved(long inventoryId) {

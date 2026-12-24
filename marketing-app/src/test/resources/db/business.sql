@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS claim_ticket (
     user_id BIGINT NOT NULL,
     plan_id BIGINT NOT NULL,
     inventory_id BIGINT NOT NULL DEFAULT 0,
+    activity_id BIGINT NULL,
+    channel_id BIGINT NULL,
+    visit_id BIGINT NULL,
     request_id VARCHAR(64) NOT NULL,
     request_hash CHAR(64) NOT NULL,
     issuer_scope VARCHAR(32) NOT NULL,
@@ -223,6 +226,7 @@ CREATE TABLE IF NOT EXISTS infra_outbox_event (
     retry_count INT NOT NULL DEFAULT 0,
     next_retry_at DATETIME NOT NULL,
     last_error VARCHAR(512) NULL,
+    claim_token VARCHAR(64) NULL,
     create_time DATETIME NOT NULL,
     update_time DATETIME NOT NULL,
     PRIMARY KEY (id),
@@ -420,7 +424,17 @@ CREATE INDEX IF NOT EXISTS idx_issued_voucher_user_inv ON issued_voucher (user_i
 CREATE INDEX IF NOT EXISTS idx_campaign_intent_voucher ON campaign_claim_intent (voucher_id);
 CREATE INDEX IF NOT EXISTS idx_campaign_intent_activity_voucher ON campaign_claim_intent (activity_id, voucher_id);
 CREATE INDEX IF NOT EXISTS idx_outbox_type_aggregate ON infra_outbox_event (event_type, aggregate_id);
+CREATE INDEX IF NOT EXISTS idx_outbox_due ON infra_outbox_event (status, next_retry_at, id);
 CREATE INDEX IF NOT EXISTS idx_grant_batch_merchant_id ON grant_batch (merchant_id, id);
+
+CREATE TABLE IF NOT EXISTS offer_user_quota (
+    user_id BIGINT NOT NULL,
+    plan_id BIGINT NOT NULL,
+    claim_seq INT NOT NULL DEFAULT 0,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, plan_id)
+);
 
 -- 创建活动按工作空间和请求编号幂等，支持响应丢失后安全续存。
 CREATE TABLE IF NOT EXISTS campaign_create_request (

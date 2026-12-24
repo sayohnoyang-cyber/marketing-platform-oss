@@ -20,6 +20,16 @@ public interface IssuedVoucherMapper extends BaseMapper<IssuedVoucher> {
             """)
     Integer lockLatestClaimSeq(@Param("userId") long userId, @Param("planId") long planId);
 
+    /**
+     * 在 offer_user_quota(user_id, plan_id) 主键点锁保护下使用的覆盖索引只读查询，
+     * 避免在 issued_voucher 上加 FOR UPDATE 引发跨用户 InnoDB Gap Lock 1213 死锁。
+     */
+    @Select("""
+            SELECT MAX(claim_seq) FROM issued_voucher
+            WHERE user_id = #{userId} AND plan_id = #{planId}
+            """)
+    Integer selectMaxClaimSeq(@Param("userId") long userId, @Param("planId") long planId);
+
     @Select("""
             SELECT COUNT(*) FROM issued_voucher v
             JOIN offer_plan p ON p.id = v.plan_id

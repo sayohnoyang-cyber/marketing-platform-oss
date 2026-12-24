@@ -24,9 +24,11 @@ public class IdentityCacheInvalidationConfig {
                                                                         IdentityContextLoader contextLoader) {
         RedisMessageListenerContainer container = new RedisMessageListenerContainer();
         container.setConnectionFactory(connectionFactory);
+        container.setErrorHandler(throwable -> contextLoader.evictAllLocally());
         container.addMessageListener(
                 (message, pattern) -> contextLoader.handleInvalidation(new String(message.getBody(), StandardCharsets.UTF_8)),
                 new ChannelTopic(IdentityContextLoader.INVALIDATION_CHANNEL));
+        contextLoader.markPubSubActive(true);
         return container;
     }
 }

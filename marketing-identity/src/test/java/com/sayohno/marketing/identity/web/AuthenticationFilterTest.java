@@ -220,4 +220,70 @@ class AuthenticationFilterTest {
         assertEquals(401, staleRes.getStatus());
         assertEquals("old-token", deletedToken.get());
     }
+
+    @Test
+    void throttlesSessionTouchAndSkipsMerchantContextOnUserRoutes() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger touchCalls = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicReference<Boolean> lastRequireMerchant = new java.util.concurrent.atomic.AtomicReference<>();
+        long now = java.time.Instant.now().getEpochSecond();
+        SessionStore store = new SessionStore() {
+            @Override
+            public void save(String token, UserSession session, Duration ttl) {
+            }
+
+            @Override
+            public Optional<UserSession> find(String token) {
+                UserSession session = new UserSession();
+                session.setUserId(42L);
+                session.setMerchantId(100L);
+                session.setLoginAtEpochSeconds(now - 60);
+                return Optional.of(session);
+            }
+
+            @Override
+            public void touch(String token, Duration ttl) {
+                touchCalls.incrementAndGet();
+            }
+
+            @Override
+            public void delete(String token) {
+            }
+        };
+        IdentityContextLoader loader = mock(IdentityContextLoader.class);
+        when(loader.authenticate(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenAnswer(invocation -> {
+                    boolean requireMerchant = invocation.getArgument(1);
+                    lastRequireMerchant.set(requireMerchant);
+                    CurrentUser user = CurrentUser.builder()
+                            .userId(42L)
+                            .username("buyer")
+                            .merchantId(requireMerchant ? 100L : null)
+                            .roles(requireMerchant ? Set.of(UserRole.USER, UserRole.OWNER) : Set.of(UserRole.USER))
+                            .build();
+                    return new IdentityContextLoader.AuthOutcome(IdentityContextLoader.AuthStatus.OK, user);
+                });
+        MarketingProperties props = new MarketingProperties();
+        props.getSession().setTtl(Duration.ofMinutes(30));
+        props.getSession().setTouchInterval(Duration.ofMinutes(1));
+        AuthenticationFilter filter = new AuthenticationFilter(store, loader, new ObjectMapper(), props);
+
+        // 模拟高频查单连续 5 次请求：仅第 1 次触发 touch，且 C 端路径不加载商家上下文
+        for (int i = 0; i < 5; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/user/activities/1/claims/req-1");
+            req.addHeader("Authorization", "Bearer poll-token");
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            filter.doFilter(req, res, (r, s) -> {});
+            assertEquals(200, res.getStatus());
+            assertEquals(Boolean.FALSE, lastRequireMerchant.get());
+        }
+        assertEquals(1, touchCalls.get());
+
+        // 商家管理路径仍要求加载商家上下文
+        MockHttpServletRequest merchantReq = new MockHttpServletRequest("GET", "/api/merchant/shops");
+        merchantReq.addHeader("Authorization", "Bearer poll-token");
+        MockHttpServletResponse merchantRes = new MockHttpServletResponse();
+        filter.doFilter(merchantReq, merchantRes, (r, s) -> {});
+        assertEquals(200, merchantRes.getStatus());
+        assertEquals(Boolean.TRUE, lastRequireMerchant.get());
+    }
 }

@@ -38,13 +38,19 @@ public class ActivityEntryController {
     @PostMapping("/api/public/activities/entry")
     public Result<?> entry(@Valid @RequestBody EntryRequest request, HttpServletRequest http, HttpServletResponse response) {
         guardPublicEntry("entry", http);
-        return Results.success(identify(flowService.entry(request.requiredShortUri(), request.getChannelCode(), VisitorIdentity.resolve(http, response), VisitorIdentity.humanCandidate(http))));
+        var user = UserContext.get();
+        Long userId = user == null ? null : user.getUserId();
+        return Results.success(identify(flowService.entry(request.requiredShortUri(), request.getChannelCode(),
+                VisitorIdentity.resolve(http, response), VisitorIdentity.humanCandidate(http), userId), true));
     }
 
     @PostMapping("/api/public/activities/{id}/visit")
     public Result<?> visit(@PathVariable long id, @RequestBody EntryRequest request, HttpServletRequest http, HttpServletResponse response) {
         guardPublicEntry("visit", http);
-        return Results.success(identify(flowService.visit(id, request.getChannelCode(), VisitorIdentity.resolve(http, response), VisitorIdentity.humanCandidate(http))));
+        var user = UserContext.get();
+        Long userId = user == null ? null : user.getUserId();
+        return Results.success(identify(flowService.visit(id, request.getChannelCode(),
+                VisitorIdentity.resolve(http, response), VisitorIdentity.humanCandidate(http), userId), true));
     }
 
     private void guardPublicEntry(String scope, HttpServletRequest http) {
@@ -59,11 +65,11 @@ public class ActivityEntryController {
         publicEntryRateLimiter.checkAllowed(scope, clientIp);
     }
 
-    private java.util.Map<String, Object> identify(java.util.Map<String, Object> body) {
+    private java.util.Map<String, Object> identify(java.util.Map<String, Object> body, boolean boundOnIssue) {
         var user = UserContext.get();
         if (user != null) {
             long activityId = ((Number) body.get("activityId")).longValue();
-            if (body.get("credential") != null) {
+            if (!boundOnIssue && body.get("credential") != null) {
                 flowService.identifyVisitor(activityId, body.get("credential").toString(), user.getUserId());
             }
             body.putAll(flowService.personalState(activityId, user.getUserId()));
@@ -77,7 +83,7 @@ public class ActivityEntryController {
     @PostMapping("/api/public/activities/{id}/status")
     public Result<?> status(@PathVariable long id, @RequestBody EntryRequest request) {
         // 轮询只读取状态，不生成访问凭证或访问记录，避免等待开场时放大统计。
-        return Results.success(identify(flowService.visit(id, request.getChannelCode(), null, false)));
+        return Results.success(identify(flowService.visit(id, request.getChannelCode(), null, false), false));
     }
 
     @PostMapping("/api/user/activities/{id}/reservations")

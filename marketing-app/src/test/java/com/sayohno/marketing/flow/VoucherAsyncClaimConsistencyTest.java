@@ -1,12 +1,16 @@
 package com.sayohno.marketing.flow;
 
+import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.sayohno.marketing.common.exception.BizException;
+import com.sayohno.marketing.common.hash.RequestHashes;
 import com.sayohno.marketing.common.outbox.ConsumerInbox;
 import com.sayohno.marketing.common.outbox.ConsumerInboxMapper;
 import com.sayohno.marketing.common.outbox.InboxGuard;
 import com.sayohno.marketing.common.outbox.OutboxEvent;
 import com.sayohno.marketing.common.outbox.OutboxEventMapper;
 import com.sayohno.marketing.common.outbox.OutboxPublisher;
+import com.sayohno.marketing.common.result.ErrorCode;
 import com.sayohno.marketing.coupon.dao.entity.ClaimTicket;
 import com.sayohno.marketing.coupon.dao.entity.OfferInventory;
 import com.sayohno.marketing.coupon.dao.entity.OfferPlan;
@@ -22,7 +26,10 @@ import com.sayohno.marketing.coupon.enums.IssuerScope;
 import com.sayohno.marketing.coupon.enums.OfferPlanStatus;
 import com.sayohno.marketing.coupon.mq.VoucherEventHandler;
 import com.sayohno.marketing.coupon.service.VoucherClaimService;
+import com.sayohno.marketing.coupon.stock.CachedClaimState;
+import com.sayohno.marketing.coupon.stock.HoldReservation;
 import com.sayohno.marketing.coupon.stock.OfferStockGateway;
+import com.sayohno.marketing.support.MemoryOfferStockGateway;
 import com.sayohno.marketing.support.MemoryStockConfiguration;
 import com.sayohno.marketing.support.TestIdentityConfiguration;
 import org.junit.jupiter.api.Test;
@@ -182,7 +189,9 @@ class VoucherAsyncClaimConsistencyTest {
         OfferPlan plan = insertPlan(5, 2);
         OfferInventory inventory = insertInventory(plan.getId(), 3, 2);
         doThrow(new IllegalStateException("模拟清理超时")).when(stockGateway)
-                .releaseAllocationHold(eq(plan.getId()), eq(inventory.getId()), anyLong());
+                .finishAllocationHold(eq(plan.getId()), eq(inventory.getId()), anyLong(), anyString(),
+                        anyLong(), anyLong(), anyString(), anyString(), anyString(), anyString(),
+                        anyInt(), anyInt(), anyLong());
 
         var voucher = claimService.claimAllocation(7101L, plan.getId(), inventory.getId(), IssuerScope.MERCHANT, "cleanup");
         assertEquals(voucher.getId(), claimService.claimAllocation(7101L, plan.getId(), inventory.getId(),
@@ -207,6 +216,102 @@ class VoucherAsyncClaimConsistencyTest {
         claimService.completeAsyncClaim(row.getId(), "接管者");
         assertEquals(1, inventoryMapper.selectById(inventory.getId()).getClaimedCount());
         assertNull(ticketMapper.selectById(row.getId()).getReservationToken());
+    }
+
+    @Test
+    void sweeperRecoversOrphanPreemptWithFencingTombstoneAndRestoresStockAndQuota() {
+        OfferPlan plan = insertPlan(5, 1);
+        OfferInventory inventory = insertInventory(plan.getId(), 1, 1);
+        long userId = 7201L;
+        String reqId = "orphan-kill9-" + UUID.randomUUID();
+        long orphanTid = IdWorker.getId();
+        String reqHash = RequestHashes.sha256(userId + "|" + plan.getId() + "|" + inventory.getId() + "|merchant");
+
+        // 模拟扣完 Redis 后、写 DB claim_ticket 前 JVM kill -9：K1 降为 0、配额加 1、DB 无行
+        HoldReservation held = stockGateway.reserveAllocationHold(
+                inventory.getId(), plan.getId(), userId, 1, 1, 1, 300L,
+                reqId, reqHash, "", IssuerScope.MERCHANT.getCode(), orphanTid, 30_000L, "0");
+        assertTrue(held.isReserved());
+        assertEquals(0, stockGateway.readAllocationRemaining(plan.getId(), inventory.getId()));
+        assertEquals(1L, stockGateway.countPendingHolds(plan.getId(), inventory.getId()));
+
+        // 悬空期间查单走 K5 返回 RESERVED，不误报 404
+        assertEquals("RESERVED", claimService.findClaimTicket(userId, plan.getId(), inventory.getId(), reqId).status());
+
+        // 模拟超过悬空租约，Sweeper 巡检写入 Fencing Tombstone 并回补库存与用户限领配额
+        ((MemoryOfferStockGateway) stockGateway).expirePendingHoldsForTest(plan.getId(), inventory.getId());
+        assertTrue(claimService.sweepPendingHolds(true) >= 1);
+
+        ClaimTicket tombstone = ticketMapper.selectById(orphanTid);
+        assertNotNull(tombstone);
+        assertEquals(ClaimTicketStatus.FAILED, tombstone.getStatus());
+        assertEquals(0, tombstone.getRedisApplied());
+        assertEquals(1, stockGateway.readAllocationRemaining(plan.getId(), inventory.getId()));
+        assertEquals(0L, stockGateway.countPendingHolds(plan.getId(), inventory.getId()));
+        assertEquals("FAILED", claimService.findClaimTicket(userId, plan.getId(), inventory.getId(), reqId).status());
+
+        // 原用户限领配额与库存均已恢复，换新 requestId 可立即抢中这最后 1 张券（无少卖、不白丢限领额度）
+        var recoveredReceipt = claimService.claimAllocationAsync(
+                userId, plan.getId(), inventory.getId(), IssuerScope.MERCHANT, "retry-after-sweep-" + UUID.randomUUID());
+        assertEquals("RESERVED", recoveredReceipt.status());
+    }
+
+    @Test
+    void reopenFailedReplacesTombstoneAndSoldOutWritesZeroDbTickets() {
+        OfferPlan plan = insertPlan(5, 2);
+        OfferInventory inventory = insertInventory(plan.getId(), 1, 2);
+        long userId = 7202L;
+        String reqId = "reopen-" + UUID.randomUUID();
+
+        // 先发起异步领券并模拟投放冻结导致终态 FAILED
+        claimService.claimAllocationAsync(userId, plan.getId(), inventory.getId(), IssuerScope.MERCHANT, reqId);
+        ClaimTicket firstTicket = ticketMapper.selectOne(Wrappers.<ClaimTicket>lambdaQuery()
+                .eq(ClaimTicket::getUserId, userId)
+                .eq(ClaimTicket::getInventoryId, inventory.getId())
+                .eq(ClaimTicket::getRequestId, reqId));
+        assertNotNull(firstTicket);
+        inventoryMapper.freeze(inventory.getId(), LocalDateTime.now());
+        claimService.completeAsyncClaim(firstTicket.getId(), firstTicket.getReservationToken());
+        assertEquals("FAILED", claimService.findClaimTicket(userId, plan.getId(), inventory.getId(), reqId).status());
+
+        // 恢复投放为 OPEN，同 requestId 同参重试应穿透 K5(st=F) 重开并保持 K4 == ticket.id
+        inventoryMapper.update(null, Wrappers.<OfferInventory>lambdaUpdate()
+                .eq(OfferInventory::getId, inventory.getId())
+                .set(OfferInventory::getStatus, InventoryStatus.OPEN)
+                .set(OfferInventory::getQuantity, 1));
+        var reopened = claimService.claimAllocationAsync(userId, plan.getId(), inventory.getId(), IssuerScope.MERCHANT, reqId);
+        assertEquals("RESERVED", reopened.status());
+
+        ClaimTicket newTicket = ticketMapper.selectOne(Wrappers.<ClaimTicket>lambdaQuery()
+                .eq(ClaimTicket::getUserId, userId)
+                .eq(ClaimTicket::getInventoryId, inventory.getId())
+                .eq(ClaimTicket::getRequestId, reqId));
+        assertNotNull(newTicket);
+        assertNotNull(stockGateway.readAllocationHold(plan.getId(), inventory.getId(), newTicket.getId()));
+
+        // 同 requestId 篡改 issuerScope 应直接抛 CONFLICT 且不损坏有效预扣
+        BizException tampered = assertThrows(BizException.class, () ->
+                claimService.claimAllocationAsync(userId, plan.getId(), inventory.getId(), IssuerScope.PLATFORM, reqId));
+        assertEquals(ErrorCode.CONFLICT, tampered.getErrorCode());
+
+        // 售罄的新用户请求应做到 0 次 claim_ticket 写入
+        long ticketsBefore = ticketMapper.selectCount(Wrappers.<ClaimTicket>lambdaQuery()
+                .eq(ClaimTicket::getInventoryId, inventory.getId()));
+        BizException soldOut = assertThrows(BizException.class, () ->
+                claimService.claimAllocationAsync(7299L, plan.getId(), inventory.getId(), IssuerScope.MERCHANT, "sold-out-req"));
+        assertEquals(ErrorCode.VALIDATION, soldOut.getErrorCode());
+        assertEquals(ticketsBefore, ticketMapper.selectCount(Wrappers.<ClaimTicket>lambdaQuery()
+                .eq(ClaimTicket::getInventoryId, inventory.getId())));
+
+        // 消费新票据成功落库后，K5 状态应单调升级至 S 且携带券详情
+        claimService.completeAsyncClaim(newTicket.getId(), newTicket.getReservationToken());
+        CachedClaimState cached = stockGateway.readIdemState(plan.getId(), inventory.getId(), userId, reqId);
+        assertNotNull(cached);
+        assertTrue(cached.isSucceeded());
+        assertNotNull(cached.voucherId());
+        var replaySuccess = claimService.claimAllocationAsync(userId, plan.getId(), inventory.getId(), IssuerScope.MERCHANT, reqId);
+        assertEquals("SUCCESS", replaySuccess.status());
+        assertEquals(cached.voucherId(), replaySuccess.voucherId());
     }
 
     private OfferPlan insertPlan(int stock, int maxClaimsPerUser) {

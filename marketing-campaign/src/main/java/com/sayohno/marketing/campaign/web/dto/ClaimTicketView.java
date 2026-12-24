@@ -13,8 +13,13 @@ public record ClaimTicketView(
         String status,
         Long voucherId,
         IssuedVoucher coupon,
-        String failureReason
+        String failureReason,
+        Long pollAfterMs
 ) {
+    public ClaimTicketView(String requestId, String status, Long voucherId, IssuedVoucher coupon, String failureReason) {
+        this(requestId, status, voucherId, coupon, failureReason, null);
+    }
+
     public Map<String, Object> toMap() {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("requestId", requestId);
@@ -22,6 +27,9 @@ public record ClaimTicketView(
         body.put("voucherId", voucherId);
         body.put("coupon", coupon);
         body.put("failureReason", failureReason);
+        if (pollAfterMs != null && pollAfterMs > 0) {
+            body.put("pollAfterMs", pollAfterMs);
+        }
         return body;
     }
 }

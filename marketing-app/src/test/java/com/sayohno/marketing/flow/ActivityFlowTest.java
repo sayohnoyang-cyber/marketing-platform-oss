@@ -60,8 +60,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @SpringBootTest
 @ActiveProfiles("test")
-@Import({TestIdentityConfiguration.class, MemoryStockConfiguration.class})
+@Import({TestIdentityConfiguration.class, MemoryStockConfiguration.class, ActivityFlowTest.MutableClockConfiguration.class})
 class ActivityFlowTest {
+    @Autowired
+    private MutableClock testClock;
     @Autowired
     private CampaignService campaignService;
     @Autowired
@@ -112,6 +114,7 @@ class ActivityFlowTest {
     @AfterEach
     void clear() {
         UserContext.clear();
+        testClock.reset();
     }
 
     @Test
@@ -188,11 +191,9 @@ class ActivityFlowTest {
         assertThrows(BizException.class, () -> flowService.claim(9, activity.getId(), template.getId(), "req-2", credential));
         assertThrows(BizException.class, () -> flowService.claim(9, activity.getId(), template.getId(), "req-2", "forged-token"));
 
-        CampaignVisit visit = visitMapper.selectOne(Wrappers.<CampaignVisit>lambdaQuery()
-                .eq(CampaignVisit::getActivityId, activity.getId()));
-        visit.setExpireAt(now.minusMinutes(1));
-        visitMapper.updateById(visit);
+        // HMAC 无状态访问凭证按服务端时钟校验 30 分钟有效期：推进时钟 31 分钟后旧凭证应被拒绝。
         campaignService.publish(activity.getId());
+        testClock.advance(Duration.ofMinutes(31));
         assertThrows(BizException.class, () -> flowService.claim(9, activity.getId(), template.getId(), "req-3", credential));
     }
 
@@ -846,6 +847,43 @@ class ActivityFlowTest {
         assertThrows(BizException.class, () -> flowService.reserve(991L, memberAct.getId(), String.valueOf(memberVisit991.get("credential"))));
     }
 
+    @Test
+    void newCustomerIdempotentRetrySucceedsAfterBecomingOldCustomerAndRejectsChannelTampering() {
+        Shop shop = shop();
+        asMerchant(shop);
+        LocalDateTime now = LocalDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        OfferPlan template = templateService.create(shop.storeCode(), "新客幂等券", IssuerScope.MERCHANT, ApplyScope.STOREWIDE, null, BenefitKind.AMOUNT_OFF, 10,
+                now.minusDays(1), now.plusDays(3), "{\"maxClaimsPerUser\":2}", "{\"capAmount\":\"5.00\",\"validityPeriodHours\":24}");
+        var activity = campaignService.create("新客异步幂等活动", now.minusHours(2), now.minusMinutes(5), now.plusDays(1), "新客领取活动", new BigDecimal("100.00"));
+        flowService.saveOffer(activity.getId(), template.getId(), 5, 2, "new-idem-alloc", new BigDecimal("100.00"), null);
+        CampaignChannel chA = flowService.addChannel(activity.getId(), "渠道A", "new-ch-a");
+        CampaignChannel chB = flowService.addChannel(activity.getId(), "渠道B", "new-ch-b");
+        campaignService.publish(activity.getId());
+
+        long userId = 6688L;
+        String credA = String.valueOf(flowService.visit(activity.getId(), chA.getChannelCode(), "v-new-idem", true, userId).get("credential"));
+        String credB = String.valueOf(flowService.visit(activity.getId(), chB.getChannelCode(), "v-new-idem-b", true, userId).get("credential"));
+
+        // 首次异步抢券并完成落库（通过 VoucherLifecycleHook SPI 3A 直写归因）
+        Map<String, Object> accepted = flowService.claimAsync(userId, activity.getId(), template.getId(), "new-retry-1", credA);
+        assertEquals("RESERVED", accepted.get("status"));
+        ClaimTicket ticket = claimTicketMapper.selectOne(Wrappers.<ClaimTicket>lambdaQuery()
+                .eq(ClaimTicket::getRequestId, "new-retry-1").eq(ClaimTicket::getUserId, userId));
+        claimService.completeAsyncClaim(ticket.getId(), ticket.getReservationToken());
+
+        // 此时用户已成老客，同 requestId 断网重试应经 K5 幂等短路返回 SUCCESS，而不是被新客校验误杀
+        Map<String, Object> replayed = flowService.claimAsync(userId, activity.getId(), template.getId(), "new-retry-1", credA);
+        assertEquals("SUCCESS", replayed.get("status"));
+        org.junit.jupiter.api.Assertions.assertNotNull(replayed.get("voucherId"));
+
+        // 同 requestId 篡改渠道应被 K5 拒绝（CONFLICT）；换新 requestId 应被新客资格拦截
+        assertThrows(BizException.class, () -> flowService.claimAsync(userId, activity.getId(), template.getId(), "new-retry-1", credB));
+        assertThrows(BizException.class, () -> flowService.claimAsync(userId, activity.getId(), template.getId(), "new-retry-2", credA));
+        // 报表渠道归因已由 SPI 直写完成，无需查单补写
+        assertEquals(1L, flowService.report(activity.getId()).stream()
+                .filter(row -> chA.getId().equals(row.get("channelId"))).findFirst().orElseThrow().get("claims"));
+    }
+
     private Shop shop() {
         IamMerchant merchant = new IamMerchant();
         merchant.setName("活动商家" + UUID.randomUUID());
@@ -866,5 +904,46 @@ class ActivityFlowTest {
     }
 
     private record Shop(long merchantId, String storeCode) {
+    }
+
+    @org.springframework.boot.test.context.TestConfiguration
+    static class MutableClockConfiguration {
+        @org.springframework.context.annotation.Bean
+        @org.springframework.context.annotation.Primary
+        MutableClock mutableCampaignClock() {
+            return new MutableClock(CampaignService.shanghaiClock());
+        }
+    }
+
+    static final class MutableClock extends java.time.Clock {
+        private final java.time.Clock delegate;
+        private volatile Duration offset = Duration.ZERO;
+
+        MutableClock(java.time.Clock delegate) {
+            this.delegate = delegate;
+        }
+
+        void advance(Duration delta) {
+            this.offset = this.offset.plus(delta);
+        }
+
+        void reset() {
+            this.offset = Duration.ZERO;
+        }
+
+        @Override
+        public java.time.ZoneId getZone() {
+            return delegate.getZone();
+        }
+
+        @Override
+        public java.time.Clock withZone(java.time.ZoneId zone) {
+            return delegate.withZone(zone);
+        }
+
+        @Override
+        public java.time.Instant instant() {
+            return delegate.instant().plus(offset);
+        }
     }
 }

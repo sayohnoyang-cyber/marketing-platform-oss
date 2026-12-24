@@ -25,7 +25,7 @@ import { couponFace, couponRuleText, clockLabel, phaseText } from './format'
 
 export default {
   components: { CouponPhone, IcpFooter },
-  data() { return { entry: null, loading: false, acting: false, error: '', message: '', reserved: false, claimed: 0, claimRequestId: '', requestToken: 0, refreshTimer: null } },
+  data() { return { entry: null, loading: false, acting: false, error: '', message: '', reserved: false, claimed: 0, claimRequestId: '', resumedClaim: false, requestToken: 0, refreshTimer: null } },
   computed: {
     token() { return this.$store.state.token },
     loginLink() { return { path: '/login', query: { return: this.$route.fullPath } } },
@@ -82,7 +82,7 @@ export default {
     couponFace, couponRuleText, clockLabel, phaseText,
     reset() {
       this.requestToken++; clearTimeout(this.refreshTimer)
-      this.entry = null; this.message = ''; this.reserved = false; this.claimed = 0; this.claimRequestId = ''; this.loading = false
+      this.entry = null; this.message = ''; this.reserved = false; this.claimed = 0; this.claimRequestId = ''; this.resumedClaim = false; this.loading = false
     },
     resume() {
       clearTimeout(this.refreshTimer)
@@ -107,7 +107,13 @@ export default {
         const state = personalState(this.entry)
         this.reserved = state.reserved; this.claimed = state.claimed
         if (!this.claimRequestId) {
-          try { this.claimRequestId = sessionStorage.getItem(this.pendingKey) || '' } catch { /* 禁用存储时仍可在当前页面重试。 */ }
+          try {
+            const pending = sessionStorage.getItem(this.pendingKey) || ''
+            if (pending) {
+              this.claimRequestId = pending
+              this.resumedClaim = true
+            }
+          } catch { /* 禁用存储时仍可在当前页面重试。 */ }
         }
       } catch (error) { if (token === this.requestToken) this.error = error?.message || '活动入口读取失败' }
       finally { if (token === this.requestToken) { this.loading = false; this.schedule() } }
@@ -133,23 +139,32 @@ export default {
           // 失败或刷新后复用本用户、本场、本渠道的请求编号，避免重试重复发券。
           if (!this.claimRequestId) {
             this.claimRequestId = requestId()
+            this.resumedClaim = false
             try { sessionStorage.setItem(this.pendingKey, this.claimRequestId) } catch { /* 当前页面保留幂等编号。 */ }
           }
+          const wasResumed = this.resumedClaim
           const resp = await claimActivityCouponAsync(this.entry.activityId, this.entry.planId, this.claimRequestId, this.entry.credential)
           if (!current()) return
           let ticket = resp.data || {}
           if (ticket.status === 'RESERVED' || ticket.status === 'PENDING') {
             this.message = '正在排队抢券，请稍候…'
-            ticket = await this.pollClaimResult(this.entry.activityId, this.claimRequestId, this.entry.planId, current)
+            ticket = await this.pollClaimResult(this.entry.activityId, this.claimRequestId, this.entry.planId, current, ticket.pollAfterMs)
             if (!current()) return
           }
           if (ticket.status === 'SUCCESS' || (!ticket.status && ticket.id)) {
             try { sessionStorage.removeItem(this.pendingKey) } catch { /* 存储可能被浏览器禁用。 */ }
-            this.claimRequestId = ''; this.claimed++; this.message = '领取成功，可在“我的优惠券”中查看'
-            await this.load()
+            this.claimRequestId = ''; this.resumedClaim = false; this.message = '领取成功，可在“我的优惠券”中查看'
+            if (wasResumed) {
+              await this.load()
+            } else {
+              this.claimed++
+              if (this.entry && this.entry.claimed != null) {
+                this.entry = { ...this.entry, claimed: Number(this.entry.claimed) + 1 }
+              }
+            }
           } else if (ticket.status === 'FAILED') {
             try { sessionStorage.removeItem(this.pendingKey) } catch { /* 存储可能被浏览器禁用。 */ }
-            this.claimRequestId = ''
+            this.claimRequestId = ''; this.resumedClaim = false
             this.message = ticket.failureReason || ticket.message || '本场抢券人数较多或已领完，请重试'
           } else {
             this.message = '排队处理中，请稍后刷新查看'
@@ -171,13 +186,21 @@ export default {
         this.acting = false
       }
     },
-    async pollClaimResult(activityId, reqId, planId, isCurrent) {
-      for (let i = 0; i < 20; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 250))
+    async pollClaimResult(activityId, reqId, planId, isCurrent, initialHintMs = 0) {
+      let serverHintMs = Number(initialHintMs || 0)
+      for (let i = 0; i < 12; i++) {
+        // 阶梯指数退避 + 全抖动：首轮快速探测，后续平滑退避并尊重服务端 pollAfterMs 反压提示。
+        const baseDelay = i === 0
+          ? 200 + Math.floor(Math.random() * 150)
+          : Math.round(Math.min(3000, 300 * Math.pow(1.5, i)) * (0.8 + Math.random() * 0.4))
+        const hiddenBackoff = i > 0 && typeof document !== 'undefined' && document.hidden ? 2000 : 0
+        const delayMs = Math.max(baseDelay, serverHintMs, hiddenBackoff)
+        await new Promise((resolve) => setTimeout(resolve, delayMs))
         if (!isCurrent()) return {}
         const res = await getActivityClaimStatus(activityId, reqId, planId)
         const data = res.data || {}
         if (data.status === 'SUCCESS' || data.status === 'FAILED') return data
+        serverHintMs = Number(data.pollAfterMs || 0)
       }
       return { status: 'RESERVED' }
     }

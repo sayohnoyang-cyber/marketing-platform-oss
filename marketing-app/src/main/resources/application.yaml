@@ -52,10 +52,14 @@ marketing:
     enabled: true
   session:
     ttl: ${SESSION_TTL:30m}
+    auth-state-cache-ttl: ${SESSION_AUTH_STATE_CACHE_TTL:15s}
+    touch-interval: ${SESSION_TOUCH_INTERVAL:1m}
   mq:
     enabled: false
     name-server: ${ROCKETMQ_NAMESRV:127.0.0.1:9876}
     topic: ${ROCKETMQ_TOPIC:marketing-event}
+    consume-thread-min: ${ROCKETMQ_CONSUME_THREAD_MIN:16}
+    consume-thread-max: ${ROCKETMQ_CONSUME_THREAD_MAX:32}
   web:
     cors-allowed-origins:
       - http://127.0.0.1:5173
@@ -69,17 +73,28 @@ marketing:
     public-base-url: ${SHORTLINK_PUBLIC_BASE_URL:http://127.0.0.1:9100}
     trust-forwarded: ${SHORTLINK_TRUST_FORWARDED:false}
     async-visit-record: ${SHORTLINK_ASYNC_VISIT_RECORD:true}
+  campaign:
+    credential-secret: ${CAMPAIGN_CREDENTIAL_SECRET:marketing-campaign-visit-hmac-secret-v1-change-in-prod}
+    async-visit-record: ${CAMPAIGN_ASYNC_VISIT_RECORD:true}
+    visit-queue-capacity: ${CAMPAIGN_VISIT_QUEUE_CAPACITY:10000}
+    visit-batch-size: ${CAMPAIGN_VISIT_BATCH_SIZE:200}
+    anonymous-credential-redis-bind: ${CAMPAIGN_ANON_CREDENTIAL_REDIS_BIND:true}
   outbox:
     publish-enabled: ${OUTBOX_PUBLISH_ENABLED:true}
     max-retries: ${OUTBOX_MAX_RETRIES:8}
     batch-size: ${OUTBOX_BATCH_SIZE:200}
     max-per-cycle: ${OUTBOX_MAX_PER_CYCLE:2000}
+    dispatch-concurrency: ${OUTBOX_DISPATCH_CONCURRENCY:8}
+    immediate-wakeup-enabled: ${OUTBOX_IMMEDIATE_WAKEUP_ENABLED:true}
+    claim-conversion-audit-enabled: ${OUTBOX_CLAIM_CONVERSION_AUDIT_ENABLED:false}
   capacity:
     auto-prepare-enabled: ${AUTO_PREPARE_ENABLED:true}
   offer:
     grant-batch-scan-enabled: ${OFFER_GRANT_BATCH_SCAN_ENABLED:true}
     grant-batch-lease: ${OFFER_GRANT_BATCH_LEASE:2m}
     grant-batch-row-delay: ${OFFER_GRANT_BATCH_ROW_DELAY:0s}
+    pending-hold-lease: ${OFFER_PENDING_HOLD_LEASE:30s}
+    sweeper-enabled: ${OFFER_SWEEPER_ENABLED:true}
 
 management:
   endpoints:

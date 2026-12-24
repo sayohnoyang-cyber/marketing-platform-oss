@@ -51,9 +51,39 @@ public interface OutboxEventMapper extends BaseMapper<OutboxEvent> {
               @Param("now") LocalDateTime now,
               @Param("staleSending") LocalDateTime staleSending);
 
+    /**
+     * 单 SQL 批量抢占到期或租约超时的 Outbox 事件，以 claim_token 标识本批归属，
+     * 替代逐条循环 UPDATE 抢占。兼容 MySQL 8.0 与 H2 MySQL 模式。
+     */
+    @Update("""
+            <script>
+            UPDATE infra_outbox_event
+            SET status = 1, claim_token = #{claimToken}, update_time = #{now}
+            WHERE id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+              AND ((status = 0 AND next_retry_at &lt;= #{now}) OR (status = 1 AND update_time &lt;= #{staleSending}))
+            </script>
+            """)
+    int claimBatch(@Param("ids") List<Long> ids,
+                   @Param("claimToken") String claimToken,
+                   @Param("now") LocalDateTime now,
+                   @Param("staleSending") LocalDateTime staleSending);
+
+    /**
+     * 多实例并发部分抢占碰撞时，按本批 claim_token 精确筛出归属当前实例的事件主键集合。
+     */
+    @Select("""
+            <script>
+            SELECT id FROM infra_outbox_event
+            WHERE status = 1 AND claim_token = #{claimToken} AND id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    List<Long> findClaimedIds(@Param("ids") List<Long> ids, @Param("claimToken") String claimToken);
+
     @Update("""
             UPDATE infra_outbox_event
-            SET status = 2, update_time = #{now}, last_error = NULL
+            SET status = 2, claim_token = NULL, update_time = #{now}, last_error = NULL
             WHERE id = #{id} AND status = 1
             """)
     int markSent(@Param("id") long id, @Param("now") LocalDateTime now);
@@ -64,7 +94,7 @@ public interface OutboxEventMapper extends BaseMapper<OutboxEvent> {
     @Update("""
             <script>
             UPDATE infra_outbox_event
-            SET status = 2, update_time = #{now}, last_error = NULL
+            SET status = 2, claim_token = NULL, update_time = #{now}, last_error = NULL
             WHERE status = 1 AND id IN
             <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
             </script>
@@ -74,6 +104,7 @@ public interface OutboxEventMapper extends BaseMapper<OutboxEvent> {
     @Update("""
             UPDATE infra_outbox_event
             SET status = CASE WHEN retry_count + 1 >= #{maxRetries} THEN 3 ELSE 0 END,
+                claim_token = NULL,
                 retry_count = retry_count + 1,
                 next_retry_at = #{nextRetryAt},
                 last_error = #{lastError},

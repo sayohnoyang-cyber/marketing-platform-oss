@@ -58,6 +58,10 @@ public class RocketOutboxConsumer implements ApplicationRunner {
         DefaultMQPushConsumer created = new DefaultMQPushConsumer(group);
         created.setNamesrvAddr(properties.getMq().getNameServer());
         created.setMaxReconsumeTimes(3);
+        int minThreads = Math.max(1, properties.getMq().getConsumeThreadMin());
+        int maxThreads = Math.max(minThreads, properties.getMq().getConsumeThreadMax());
+        created.setConsumeThreadMin(minThreads);
+        created.setConsumeThreadMax(maxThreads);
         if (deadLetter) {
             created.subscribe(expression, "*");
             created.registerMessageListener((MessageListenerConcurrently) (messages, context) -> {

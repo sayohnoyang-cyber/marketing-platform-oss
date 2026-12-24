@@ -18,6 +18,9 @@ public class ClaimTicketRecoveryScheduler {
     public void recover() {
         if (properties.getOffer().isClaimRecoveryEnabled()) {
             claimService.recoverStuck(properties.getOffer().getClaimRecoverAfter());
+            if (properties.getOffer().isSweeperEnabled()) {
+                claimService.sweepPendingHolds();
+            }
         }
     }
 }

@@ -16,6 +16,9 @@ public class ClaimTicket extends PersistentEntity {
     private Long userId;
     private Long planId;
     private Long inventoryId;
+    private Long activityId;
+    private Long channelId;
+    private Long visitId;
     private String requestId;
     private String requestHash;
     private IssuerScope issuerScope;

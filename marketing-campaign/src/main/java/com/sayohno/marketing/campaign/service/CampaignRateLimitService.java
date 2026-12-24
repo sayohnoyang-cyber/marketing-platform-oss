@@ -215,8 +215,9 @@ public class CampaignRateLimitService {
     }
 
     /**
-     * 领券入口限流，应在任何数据库写入之前调用。
-     * 先检查单用户频控，再原子检查活动总额度与来源额度；策略失效时回落到默认保护额度。
+     * 领券入口单次原子限流（1 次 Redis Lua RTT）：
+     * 在 HMAC 凭证纯 CPU 验签提取 channelId 后调用，单次 Lua 脚本按“单用户 -> 活动总额 -> 来源渠道”顺序原子校验并计数，
+     * 避免先查单用户再查总额的 2 次 RTT，同时防止恶意单用户刷满活动总额度。
      */
     public void admit(long activityId, Long channelId, Long userId) {
         admitInternal(activityId, channelId, userId, true);
@@ -224,7 +225,13 @@ public class CampaignRateLimitService {
 
     private void admitInternal(long activityId, Long channelId, Long userId, boolean checkPerUser) {
         Decision decision = decision(activityId);
-        if (decision.totalQps() <= 0) return;
+        int perUserQps = (!checkPerUser || userId == null) ? 0 : Math.max(0, properties.getCapacity().getPerUserClaimQps());
+        if (decision.totalQps() <= 0) {
+            if (perUserQps > 0) {
+                admitUser(activityId, userId);
+            }
+            return;
+        }
         var template = redis.getIfAvailable();
         if (template == null) {
             // 未启用 Redis 的部署无法做分布式计数；默认保护放行，交给库存脚本兜底，显式策略则拒绝以免误以为已限流。
@@ -234,7 +241,6 @@ public class CampaignRateLimitService {
         String source = channelId == null ? "direct" : channelId.toString();
         String prefix = CampaignRedisKeys.rateLimitPrefix(activityId, decision.fallback() ? "default" : String.valueOf(decision.policyId()));
         int sourceQps = decision.fallback() ? decision.totalQps() : decision.sources().getOrDefault(source, 1);
-        int perUserQps = (!checkPerUser || userId == null) ? 0 : Math.max(0, properties.getCapacity().getPerUserClaimQps());
         String userKey = CampaignRedisKeys.rateLimitUser(activityId, userId == null ? "anon" : String.valueOf(userId));
         Long admitted;
         try {

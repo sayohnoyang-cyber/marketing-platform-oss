@@ -108,6 +108,10 @@ public class CampaignFlowService {
         return entryService.visit(activityId, channelCode, visitorId, recordVisit);
     }
 
+    public Map<String, Object> visit(long activityId, String channelCode, String visitorId, boolean recordVisit, Long userId) {
+        return entryService.visit(activityId, channelCode, visitorId, recordVisit, userId);
+    }
+
     public Map<String, Object> warmPageCache(long activityId) {
         return entryService.warmPageCache(activityId);
     }
@@ -118,6 +122,10 @@ public class CampaignFlowService {
 
     public Map<String, Object> entry(String shortUri, String channelCode, String visitorId, boolean recordVisit) {
         return entryService.entry(shortUri, channelCode, visitorId, recordVisit);
+    }
+
+    public Map<String, Object> entry(String shortUri, String channelCode, String visitorId, boolean recordVisit, Long userId) {
+        return entryService.entry(shortUri, channelCode, visitorId, recordVisit, userId);
     }
 
     @Transactional

@@ -7,6 +7,7 @@ import com.sayohno.marketing.common.context.UserContext;
 import com.sayohno.marketing.common.context.UserRole;
 import com.sayohno.marketing.common.exception.BizException;
 import com.sayohno.marketing.common.result.ErrorCode;
+import com.sayohno.marketing.common.tx.TransactionHooks;
 import com.sayohno.marketing.identity.IamStatus;
 import com.sayohno.marketing.identity.dao.entity.IamMerchant;
 import com.sayohno.marketing.identity.dao.entity.IamMerchantMember;
@@ -198,6 +199,9 @@ public class AuthService {
         if (updated != 1) {
             throw new BizException(ErrorCode.CONFLICT, "密码已变更，请重新登录");
         }
+        // 仅在事务提交后清理并广播失效，确保回滚时不会污染其他设备的有效会话。
+        long uid = user.getId();
+        TransactionHooks.afterCommit(() -> contextLoader.evictUser(uid));
     }
 
     public ProfileView profile() {
@@ -292,7 +296,8 @@ public class AuthService {
         } catch (DataIntegrityViolationException exception) {
             throw new BizException(ErrorCode.CONFLICT, "用户已是该商家成员");
         }
-        contextLoader.evictUser(user.getId());
+        long uid = user.getId();
+        TransactionHooks.afterCommit(() -> contextLoader.evictUser(uid));
         return MemberView.builder()
                 .userId(String.valueOf(user.getId()))
                 .username(user.getUsername())
