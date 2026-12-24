@@ -10,10 +10,10 @@ A modular monolith for high-concurrency marketing: workspaces and auth, coupon l
 
 ## 核心技术亮点
 
-- **优惠券高并发防超发**：方案未分配库存（`offer_plan.inventory_qty`）与活动投放池（`offer_inventory.quantity`）严格隔离并满足数量守恒；Redis 库存、方案限领、投放限领与预扣票据键统一采用 `offer:plan:{planId}:*` Cluster Hash Tag，单次 Lua 脚本原子完成库存扣减与双重限领校验，杜绝超卖与 Redis Cluster `CROSSSLOT` 问题。
-- **Redis Lua + 异步票据 + Outbox 事件一致性**：
-  - 同步领券基于 `claim_ticket` 请求级租约与失败精准回补，结合落库事务内 `FOR UPDATE` 递增 `claim_seq` 与 `alloc_receive_count`，避免并发重试与乱序回补触发唯一键冲突。
-  - 异步秒杀经 Redis Lua 原子预扣后，在同事务落库 `claim_ticket(RESERVED)` 与 `outbox_event`，由后台消费者幂等发放用户券并由租约恢复任务兜底；支持进程内可靠投递与 RocketMQ + Inbox 去重双模式。
+- **高并发秒杀全链路零打库与防超卖/防少卖**：
+  - **前置零查写库**：C 端鉴权跳过工作空间加载，结合 L1 Caffeine + L2 Redis + Pub/Sub 跨节点失效与会话续期节流实现热路径 0 DB；落地页访问凭证采用自包含 HMAC-SHA256 纯 CPU 验签 + 预生成雪花 `visitId` 有界队列 200ms 批量落库（匿名凭证默认 Redis NX 单用户绑定）；活动/渠道/投放/券窗快照走 L1+L2+Pub/Sub 缓存，合并单次 1 RTT 限流 Lua，新客/会员资格由 Redis Hash + 老客 L1 + 新客 120s 防并发占位锁承接。
+  - **先扣 Redis、后落库 + 崩溃防少卖**：方案未分配库存（`offer_plan.inventory_qty`）与活动投放池（`offer_inventory.quantity`）严格隔离并满足数量守恒；Redis 库存、限领、票据与在途索引统一采用 `offer:plan:{planId}:*` Cluster Hash Tag 同槽 Lua 原子预扣（99% 售罄/超限请求 0 MySQL 读写，1% 抢中请求以预生成雪花 `tid` 仅走 2 条 INSERT 短事务）；后台 Sweeper 定时扫描同槽 `pending` ZSet 超时项，以 Fencing Tombstone 线性化封死慢事务并精准回补库存与用户限领配额，彻底杜绝崩溃少卖。
+  - **无活动级热点锁落库 + K5 查单零库 + Outbox 瘦身加速**：`commit()` 引入用户-方案点锁锚点表 `offer_user_quota(user_id, plan_id)`（事务外 auto-commit 初始化）替代活动级 `offer_inventory FOR UPDATE`，事务末尾执行乐观条件 `claimOne` 立即提交；前端查单升级为阶梯指数退避 + 全抖动 + 服务端 `pollAfterMs` 反压，后端复用同槽 K5 Hash 与 5s 独立负缓存实现 0 DB 查单；秒杀异步发券通过 `VoucherLifecycleHook` SPI 收敛 3 级级联事件为 1 级（异常降级补发 `coupon.claim`），`OutboxPublisher` 支持单 SQL 批量抢占、按 `userId` 分片并发投递与事务提交后即时唤醒，兼容本地投递与 RocketMQ 批量发送双模式。
 - **短链投放归因与压测演练**：
   - 活动直达落地页（`/a/{activityId}`）与推广短链解耦，按需生成活动主短链及 `?c=渠道码`，Redisson 布隆过滤器（`shortlink:bloom:uri`）配合启动自动恢复防穿透，302 跳转访问统计通过有界队列异步批量写入 Outbox。
   - 工作台「高级保障」内置历史到场率校准、压测容量基线录入、基于 Redis Lua 滑动窗口的动态限流（单用户 + 活动总额 + 渠道配额）、6 项分级预热检查与 Outbox 消息积压/排空观测，支撑大促前压测演练与开场保障。
@@ -30,7 +30,7 @@ Maven 多模块 Java 17 / Spring Boot 3 单体，前端为独立的 Vue 3 控制
 
 | 模块 | 职责 |
 | --- | --- |
-| `marketing-app` | 启动入口、全局配置与 Flyway 数据库迁移脚本（`V001`–`V019`） |
+| `marketing-app` | 启动入口、全局配置与 Flyway 数据库迁移脚本（`V001`–`V020`） |
 | `marketing-common` | 公共结果模型、鉴权上下文、Redis 键策略与 Outbox/Inbox 基础设施 |
 | `marketing-identity` | 注册登录、工作空间、多端会话与密码安全 |
 | `marketing-coupon` | 优惠方案（`offer_plan`）、投放池（`offer_inventory`）、领券票据（`claim_ticket`）与核销退款 |
@@ -71,7 +71,7 @@ set -a && . ./.env && set +a
 - 服务地址：`http://127.0.0.1:9100`
 - 业务探活：`GET http://127.0.0.1:9100/api/health`（检测 MySQL、Redis 与 Outbox 积压/死信状态，核心依赖异常返回 HTTP 503）
 - Actuator 探针：`GET http://127.0.0.1:9100/actuator/health`（暴露 `health`、`info`、`metrics`，开启优雅停机 `server.shutdown=graceful`）
-- 数据库迁移：应用启动时由 Flyway 自动按序执行 `marketing-app/src/main/resources/db/V001*.sql` 至 `V019*.sql`（包含领域表重构、活动级库存隔离、会话版本控制及核心表二级索引）。默认 `FLYWAY_ENABLED=true`；若接入存量库且缺少 `flyway_schema_history`，请先备份并核对已执行版本后，首次启动显式配置 `FLYWAY_BASELINE_ON_MIGRATE=true` 与 `FLYWAY_BASELINE_VERSION`。
+- 数据库迁移：应用启动时由 Flyway 自动按序执行 `marketing-app/src/main/resources/db/V001*.sql` 至 `V020*.sql`（包含领域表重构、活动级库存隔离、会话版本控制、核心表二级索引及 `V020` 秒杀优化表与索引）。默认 `FLYWAY_ENABLED=true`；若接入存量库且缺少 `flyway_schema_history`，请先备份并核对已执行版本后，首次启动显式配置 `FLYWAY_BASELINE_ON_MIGRATE=true` 与 `FLYWAY_BASELINE_VERSION`。
 
 ### 4. 启动前端控制台
 
